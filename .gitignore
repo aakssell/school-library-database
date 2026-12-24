@@ -1,0 +1,27 @@
+# Obsidian — служебные файлы хранилища (переписываются самим Obsidian)
+.obsidian/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node.js — если появится в веб-приложении
+node_modules/
+dist/
+build/
+
+# Бинарные файлы БД — воспроизводятся из SQL-скриптов; в репозиторий идут сами скрипты
+*.db
+*.sqlite
+*.sqlite3
+
+# Временные файлы Office (блокировки открытых документов Word/Excel/PowerPoint)
+~$*
+
+# Системные файлы
+Thumbs.db
+Desktop.ini
+.DS_Store
