@@ -18,6 +18,16 @@ build/
 *.sqlite
 *.sqlite3
 
+# MySQL: данные и журналы сервера (воспроизводятся из SQL-скриптов)
+db/mysql-data/
+db/mysql-init/
+
+# Секреты — пароли, ключи, локальные настройки подключения
+db/.db_password.txt
+.env
+.env.*
+!.env.example
+
 # Временные файлы Office (блокировки открытых документов Word/Excel/PowerPoint)
 ~$*
 
