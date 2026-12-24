@@ -7,10 +7,10 @@
 -- Представления для записи — одиночная таблица с отбором и
 -- WITH CHECK OPTION: вставка чужой строки даёт ошибку 1369, изменение
 -- чужой строки затрагивает 0 строк.
--- Исключение — v_transfer_return: подтверждение возврата устанавливает
--- returned_at, и строка обязана покинуть представление (с WITH CHECK
--- OPTION это давало бы ошибку 1369), поэтому ограничение — только отбор:
--- изменять можно незакрытые передачи экземпляров текущей библиотеки.
+-- Особенность v_transfer_return: подтверждение возврата устанавливает
+-- returned_at, и строка не должна из-за этого покидать представление —
+-- поэтому отбор только по принадлежности экземпляра, а незакрытые
+-- передачи выбираются при чтении условием returned_at IS NULL.
 -- Скрипт выполняется повторно без ошибок: свои объекты сначала удаляются.
 
 USE library_network;
@@ -84,15 +84,17 @@ FROM request
 WHERE requester_library_id = cur_lib()
 WITH CHECK OPTION;
 
--- 8. Незакрытые передачи экземпляров текущей библиотеки (подтверждение
---    возврата: UPDATE устанавливает returned_at — без CHECK OPTION,
---    иначе строка не может покинуть представление)
+-- 8. Передачи экземпляров текущей библиотеки (подтверждение возврата).
+--    Отбора по returned_at нет: закрытие передачи устанавливает дату
+--    возврата, и со строгим отбором WITH CHECK OPTION отклонил бы это
+--    изменение; незакрытые передачи отбираются при чтении условием
+--    returned_at IS NULL.
 CREATE VIEW v_transfer_return AS
 SELECT id, request_id, copy_id, date_from, date_until, returned_at,
        returned_by_app_user_id
 FROM transfer
-WHERE returned_at IS NULL
-  AND copy_id IN (SELECT id FROM copy WHERE owner_library_id = cur_lib());
+WHERE copy_id IN (SELECT id FROM copy WHERE owner_library_id = cur_lib())
+WITH CHECK OPTION;
 
 -- 9. Журнал действий (приложение только записывает)
 CREATE VIEW v_action_log AS
