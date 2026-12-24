@@ -124,9 +124,11 @@ def run() -> bool:
             actual == expected,
             f'ожидался код {expected}, получен {actual}',
         ) and ok_all
+    # Представления (задача 3) в подсчёт не входят: только базовые таблицы.
     rows = dblib.query(
         'SELECT COUNT(*) FROM information_schema.tables'
-        " WHERE table_schema = 'library_network'")
+        " WHERE table_schema = 'library_network'"
+        " AND table_type = 'BASE TABLE'")
     count = int(rows[0][0]) if rows else -1
     ok_all = dblib.check(
         f'21. в базе library_network {EXPECTED_TABLES} таблиц',
