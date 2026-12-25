@@ -95,11 +95,10 @@ VIOLATIONS = (
      " VALUES (2, 1, 1, '2026-12-01', 1, '2026-12-01')"),
     (17, 'вторая открытая передача того же экземпляра',
      'uq_transfer_open_copy', 1062,
-     "INSERT INTO transfer (request_id, copy_id, date_from, date_until)"
-     " VALUES (1, 1, '2027-01-01', '2027-02-01')"),
+     "UPDATE transfer SET returned_at = NULL WHERE id = 3"),
     (18, 'передача: date_until раньше date_from', 'ck_transfer_dates', 3819,
      "INSERT INTO transfer (request_id, copy_id, date_from, date_until)"
-     " VALUES (1, 2, '2027-02-01', '2027-01-01')"),
+     " VALUES (1, 2, '2027-03-01', '2027-02-01')"),
     (19, 'повтор уведомления (loan_id, type, due_date)', 'uq_notification',
      1062,
      "INSERT INTO notification (loan_id, type, due_date, created_on,"
@@ -107,6 +106,36 @@ VIOLATIONS = (
      " 'Срок возврата книги приближается')"),
     (20, 'повторная дата запуска', 'uq_notification_run', 1062,
      "INSERT INTO notification_run (ran_at) VALUES ('2026-12-16')"),
+)
+
+# Подготовка проверки 17: вторая одобренная заявка и две закрытые передачи
+# экземпляра 2. Триггер вставки задачи 5 (trg_transfer_bi) такие вставки
+# пропускает: у экземпляра нет открытой передачи, date_until равен дате
+# заявки, returned_at заполнен. Затем передача 2 открывается успешно,
+# а открытие передачи 3 (оператор проверки) — дубликат открытого
+# экземпляра. BASE_DATA вставляет закрытую выдачу 1 одним оператором —
+# возврат (trg_loan_au) при этом не срабатывает, и экземпляр 2 остаётся
+# on_loan; повторная установка return_date запускает возврат и возвращает
+# экземпляру статус available (он нужен и проверке 18).
+SETUP_SECOND_OPEN_TRANSFER = (
+    "UPDATE loan SET return_date = '2026-12-20' WHERE id = 1",
+    "INSERT INTO request (id, requester_library_id, book_id, quantity,"
+    " date_until, status, created_by_app_user_id, reviewed_by_app_user_id,"
+    " created_at, reviewed_at) VALUES"
+    " (2, 2, 1, 1, '2027-03-01', 'approved', 1, 1, '2026-11-20',"
+    " '2026-11-21')",
+    "INSERT INTO transfer (id, request_id, copy_id, date_from, date_until,"
+    " returned_at) VALUES (2, 1, 2, '2026-12-01', '2027-02-01', '2026-12-20')",
+    "INSERT INTO transfer (id, request_id, copy_id, date_from, date_until,"
+    " returned_at) VALUES (3, 2, 2, '2027-01-10', '2027-03-01', '2027-02-01')",
+    "UPDATE transfer SET returned_at = NULL WHERE id = 2",
+)
+
+# Очистка после проверки 17: база возвращается к BASE_DATA, чтобы дубли
+# пары (request_id, copy_id) не мешали проверкам 18-21.
+TEARDOWN_SECOND_OPEN_TRANSFER = (
+    'DELETE FROM transfer WHERE id IN (2, 3)',
+    'DELETE FROM request WHERE id = 2',
 )
 
 EXPECTED_TABLES = 13
@@ -118,7 +147,16 @@ def run() -> bool:
         dblib.query(statement, pre=dblib.USE_DB)
     ok_all = True
     for num, violation, constraint, expected, sql in VIOLATIONS:
+        if num == 17:
+            # Вставку второй открытой передачи перехватывает триггер
+            # trg_transfer_bi (задача 5), поэтому uq_transfer_open_copy
+            # проверяется через UPDATE закрытой передачи
+            for statement in SETUP_SECOND_OPEN_TRANSFER:
+                dblib.query(statement, pre=dblib.USE_DB)
         actual = dblib.error_code(sql, pre=dblib.USE_DB)
+        if num == 17:
+            for statement in TEARDOWN_SECOND_OPEN_TRANSFER:
+                dblib.query(statement, pre=dblib.USE_DB)
         ok_all = dblib.check(
             f'{num:02d}. {violation} [{constraint}]',
             actual == expected,
