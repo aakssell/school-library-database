@@ -216,15 +216,15 @@ def run() -> bool:
         f'дата: {text_date!r}; передач {transfer_count}',
     ) and ok_all
 
-    # Шесть триггеров задачи созданы в базе
+    # Триггеры в базе: шесть задачи 5 и триггер уведомлений задачи 6
     rows = dblib.query(
         'SELECT COUNT(*) FROM information_schema.triggers '
         "WHERE trigger_schema = 'library_network'")
     trigger_count = int(rows[0][0])
     ok_all = dblib.check(
-        '14. information_schema.triggers: 6 триггеров library_network',
-        trigger_count == 6,
-        f'ожидалось 6, получено {trigger_count}',
+        '14. information_schema.triggers: 7 триггеров library_network',
+        trigger_count == 7,
+        f'ожидалось 7, получено {trigger_count}',
     ) and ok_all
 
     return ok_all
