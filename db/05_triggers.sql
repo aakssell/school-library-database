@@ -127,16 +127,19 @@ BEGIN
   END IF;
 END$$
 
--- 6. Передача: экземпляр свободен и не в архиве, не имеет открытой
---    передачи, дата передачи равна дате заявки, заявка не отклонена
+-- 6. Передача: экземпляр свободен и не в архиве (сам и карточка книги),
+--    не имеет открытой передачи, дата передачи равна дате заявки,
+--    заявка не отклонена
 CREATE TRIGGER trg_transfer_bi BEFORE INSERT ON transfer
 FOR EACH ROW
 BEGIN
   IF EXISTS (SELECT 1
-             FROM copy c JOIN request r ON r.id = NEW.request_id
+             FROM copy c
+             JOIN request r ON r.id = NEW.request_id
+             JOIN book b ON b.id = c.book_id
              WHERE c.id = NEW.copy_id
                AND (c.status <> 'available' OR c.is_archived = 1
-                    OR r.status = 'rejected')) THEN
+                    OR b.is_archived = 1 OR r.status = 'rejected')) THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Экземпляр нельзя передать по этой заявке';
   END IF;

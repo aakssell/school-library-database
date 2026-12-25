@@ -110,8 +110,10 @@ def query(sql: str, *, user: str = 'root', password: str | None = None,
 
 
 def error_code(sql: str, **conn) -> int | None:
-    """Код ошибки MySQL (ERROR <код>) или None, если оператор прошёл.
+    """Код ошибки MySQL (ERROR <код>); None — команда прошла успешно.
 
+    Если команда не прошла, а код ошибки в выводе не найден, —
+    RuntimeError с текстом вывода (stderr): None означает только успех.
     Параметры conn — как у query: user, password, pre.
     """
     user = conn.get('user', 'root')
@@ -122,7 +124,9 @@ def error_code(sql: str, **conn) -> int | None:
     if proc.returncode == 0:
         return None
     found = re.search(rb'ERROR (\d+)', proc.stderr)
-    return int(found.group(1)) if found else None
+    if found is None:
+        raise RuntimeError(_output_text(proc))
+    return int(found.group(1))
 
 
 def run_script(path: str) -> None:

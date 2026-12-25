@@ -193,7 +193,8 @@ JOIN request r ON r.id = t.request_id
 WHERE c.owner_library_id = cur_lib();
 
 -- 19. Каталог «Автор → Название»: строка на пару «автор — книга»,
---     книги без автора в конце
+--     книги без автора в конце; архивные карточки не показываются
+--     (b.is_archived = 0, как в v_book_all и v_catalog_free)
 CREATE VIEW v_catalog AS
 SELECT a.id AS author_id, a.last_name AS author_last_name,
        a.first_name AS author_first_name, a.patronymic AS author_patronymic,
@@ -201,6 +202,7 @@ SELECT a.id AS author_id, a.last_name AS author_last_name,
 FROM book b
 LEFT JOIN book_author ba ON ba.book_id = b.id
 LEFT JOIN author a ON a.id = ba.author_id
+WHERE b.is_archived = 0
 ORDER BY a.id IS NULL, a.last_name, a.first_name, a.patronymic, b.title;
 
 -- 20. Свободные экземпляры по библиотекам выдачи: владелец, а при

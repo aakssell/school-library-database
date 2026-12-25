@@ -216,13 +216,32 @@ def run() -> bool:
         f'дата: {text_date!r}; передач {transfer_count}',
     ) and ok_all
 
+    # trg_transfer_bi: архив карточки книги. Заявка 2 (книга 1,
+    # date_until 2027-03-01) годная, экземпляр 2 (книга 1) свободен
+    # и без открытой передачи — без архива карточки вставка прошла бы;
+    # после проверки карточка возвращается из архива.
+    dblib.query('UPDATE book SET is_archived = 1 WHERE id = 1',
+                pre=dblib.USE_DB)
+    text_archive = _fail(transfer_sql % (2, 2, "'2027-03-01'"),
+                         pre=dblib.USE_DB)
+    dblib.query('UPDATE book SET is_archived = 0 WHERE id = 1',
+                pre=dblib.USE_DB)
+    rows = dblib.query('SELECT COUNT(*) FROM transfer', pre=dblib.USE_DB)
+    transfer_count = int(rows[0][0])
+    ok_all = dblib.check(
+        '14. передача экземпляра 2 по заявке 2 при архивной карточке '
+        'книги 1 — 1644 «нельзя передать»',
+        _is_signal(text_archive, MSG_BAD_TRANSFER) and transfer_count == 1,
+        f'архив: {text_archive!r}; передач {transfer_count}',
+    ) and ok_all
+
     # Триггеры в базе: шесть задачи 5 и триггер уведомлений задачи 6
     rows = dblib.query(
         'SELECT COUNT(*) FROM information_schema.triggers '
         "WHERE trigger_schema = 'library_network'")
     trigger_count = int(rows[0][0])
     ok_all = dblib.check(
-        '14. information_schema.triggers: 7 триггеров library_network',
+        '15. information_schema.triggers: 7 триггеров library_network',
         trigger_count == 7,
         f'ожидалось 7, получено {trigger_count}',
     ) and ok_all

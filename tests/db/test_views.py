@@ -150,7 +150,27 @@ def run() -> bool:
         f'ожидалось {CATALOG_ORDER}, получено {actual}',
     ) and ok_all
 
+    # v_catalog скрывает архивные карточки (b.is_archived = 0): карточка 6
+    # («Капитанская дочка», владелец — библиотека 1) скрывается из каталога,
+    # но остаётся видимой в архиве своей библиотеки; после проверки
+    # возвращается, чтобы не задеть остальные проверки.
     num = 12
+    dblib.query('UPDATE book SET is_archived = 1 WHERE id = 6',
+                pre=dblib.USE_DB)
+    rows = dblib.query('SELECT book_id FROM v_catalog WHERE book_id = 6',
+                       pre=dblib.USE_DB)
+    in_catalog = [row[0] for row in rows]
+    archive_ids = _view_ids('v_book_archive', 1)
+    dblib.query('UPDATE book SET is_archived = 0 WHERE id = 6',
+                pre=dblib.USE_DB)
+    ok_all = dblib.check(
+        f'{num:02d}. v_catalog скрывает архивированную карточку',
+        not in_catalog and archive_ids == {6},
+        f'в каталоге {in_catalog}, в v_book_archive при @lib = 1 '
+        f'{sorted(archive_ids)}',
+    ) and ok_all
+
+    num = 13
     rows = dblib.query(
         'SELECT book_id, library_id, free_count FROM v_catalog_free '
         'ORDER BY book_id, library_id', pre=dblib.USE_DB)
@@ -161,7 +181,7 @@ def run() -> bool:
         f'ожидалось {CATALOG_FREE}, получено {actual}',
     ) and ok_all
 
-    num = 13
+    num = 14
     for reader_id, ids in MY_LOAN.items():
         rows = dblib.query('SELECT id FROM v_my_loan', pre=_pre_reader(reader_id))
         actual = {int(row[0]) for row in rows}
@@ -171,7 +191,7 @@ def run() -> bool:
             f'ожидались {sorted(ids)}, получены {sorted(actual)}',
         ) and ok_all
 
-    num = 14
+    num = 15
     rows = dblib.query('SELECT COUNT(*) FROM v_my_notification',
                        pre=_pre_reader(1))
     actual = int(rows[0][0])
@@ -181,7 +201,7 @@ def run() -> bool:
         f'ожидалось 0, получено {actual}',
     ) and ok_all
 
-    num = 15
+    num = 16
     rows = dblib.query('SELECT COUNT(*) FROM v_notification', pre=_pre_lib(2))
     actual = int(rows[0][0])
     ok_all = dblib.check(
@@ -190,7 +210,7 @@ def run() -> bool:
         f'ожидалось 0, получено {actual}',
     ) and ok_all
 
-    num = 16
+    num = 17
     rows = dblib.query('SELECT id, library_id FROM v_app_user_login',
                        pre=dblib.USE_DB)
     library_of = {int(row[0]): _cell(row[1]) for row in rows}
@@ -203,7 +223,7 @@ def run() -> bool:
         f'получено {len(rows)} строк, library_id: {actual}',
     ) and ok_all
 
-    num = 17
+    num = 18
     code = dblib.error_code(
         "INSERT INTO v_book_own (title, isbn, owner_library_id) "
         "VALUES ('Чужая карточка', '9785179999998', 2)",
@@ -215,7 +235,7 @@ def run() -> bool:
         f'ожидался код 1369, получен {code}',
     ) and ok_all
 
-    num = 18
+    num = 19
     rows = dblib.query(
         "UPDATE v_book_own SET title = 'Взломано' WHERE id = 2; "
         'SELECT ROW_COUNT()', pre=_pre_lib(1))
@@ -233,7 +253,7 @@ def run() -> bool:
         f'обновлено {updated}, удалено {deleted}, название {title!r}',
     ) and ok_all
 
-    num = 19
+    num = 20
     code = dblib.error_code(
         "INSERT INTO v_reader_signup (last_name, first_name, library_id, status) "
         "VALUES ('Заявкин', 'Захар', 2, 'active')",
@@ -253,7 +273,7 @@ def run() -> bool:
         f'код {code}, статус {status!r}',
     ) and ok_all
 
-    num = 20
+    num = 21
     code = dblib.error_code(
         "INSERT INTO v_app_user_signup (login, password_hash, mysql_pwd_enc, "
         "role, library_id, reader_id) "
@@ -267,7 +287,7 @@ def run() -> bool:
         f'ожидался код 1369, получен {code}',
     ) and ok_all
 
-    num = 21
+    num = 22
     rows = dblib.query(
         'SELECT COUNT(*) FROM information_schema.views '
         "WHERE table_schema = 'library_network'")

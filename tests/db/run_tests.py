@@ -49,8 +49,10 @@ def main() -> int:
     rebuild()
     for path in sorted(TESTS_DIR.glob('test_*.py')):
         print(f'[{path.stem}]')
-        module = importlib.import_module(path.stem)
+        # Импорт внутри try: синтаксическая ошибка одного тестового
+        # файла записывается как FAIL модуля, а не роняет весь прогон.
         try:
+            module = importlib.import_module(path.stem)
             module.run()
         except Exception as exc:
             dblib.check(f'{path.stem}: прогон прерван', False,
