@@ -153,6 +153,24 @@ def run() -> bool:
         f'код {code}, статус экземпляра 8 {status8!r}',
     ) and ok_all
 
+    # trg_loan_au: изменение уже возвращённой выдачи по другой колонке
+    # не трогает статус экземпляра — возврат только переход
+    # return_date из NULL в значение
+    dblib.query("UPDATE loan SET return_date = '2027-01-02' WHERE id = 3",
+                pre=dblib.USE_DB)
+    dblib.query("UPDATE copy SET status = 'lost' WHERE id = 6",
+                pre=dblib.USE_DB)
+    code = dblib.error_code(
+        "UPDATE loan SET due_date = '2027-01-20' WHERE id = 3",
+        pre=dblib.USE_DB)
+    status6 = _copy_status(6)
+    ok_all = dblib.check(
+        '11. изменение возвращённой выдачи 3 (due_date) при утраченном '
+        'экземпляре 6: проходит, статус остаётся lost',
+        code is None and status6 == 'lost',
+        f'код {code}, статус экземпляра 6 {status6!r}',
+    ) and ok_all
+
     # trg_request_bi: не больше свободных экземпляров во всех библиотеках
     # (книга 4 — 0 свободных, книга 1 — 2 свободных)
     request_sql = ('INSERT INTO request (requester_library_id, book_id, '
@@ -167,7 +185,7 @@ def run() -> bool:
     rows = dblib.query('SELECT COUNT(*) FROM request', pre=dblib.USE_DB)
     request_count = int(rows[0][0])
     ok_all = dblib.check(
-        '11. заявки: книга 4 × 1 — 1644; книга 1 × 3 — 1644; '
+        '12. заявки: книга 4 × 1 — 1644; книга 1 × 3 — 1644; '
         'книга 1 × 2 — добавлена',
         _is_signal(text_book4, MSG_REQUEST_QUANTITY)
         and _is_signal(text_three, MSG_REQUEST_QUANTITY)
@@ -188,7 +206,7 @@ def run() -> bool:
     rows = dblib.query('SELECT COUNT(*) FROM transfer', pre=dblib.USE_DB)
     transfer_count = int(rows[0][0])
     ok_all = dblib.check(
-        '12. передачи: экземпляр 5, экземпляр 4 при открытой передаче, '
+        '13. передачи: экземпляр 5, экземпляр 4 при открытой передаче, '
         'дата не из заявки — 1644 во всех трёх',
         _is_signal(text_on_loan, MSG_BAD_TRANSFER)
         and _is_signal(text_open, MSG_BAD_TRANSFER)
@@ -204,7 +222,7 @@ def run() -> bool:
         "WHERE trigger_schema = 'library_network'")
     trigger_count = int(rows[0][0])
     ok_all = dblib.check(
-        '13. information_schema.triggers: 6 триггеров library_network',
+        '14. information_schema.triggers: 6 триггеров library_network',
         trigger_count == 6,
         f'ожидалось 6, получено {trigger_count}',
     ) and ok_all

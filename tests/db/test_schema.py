@@ -6,6 +6,9 @@ import dblib
 # Минимальные данные: две библиотеки, автор, книга, два экземпляра,
 # читатель, сотрудник и читатель приложения, закрытая выдача,
 # одобренная заявка, открытая передача, уведомление и один запуск.
+# Закрытая выдача вставляется открытой и закрывается отдельным UPDATE —
+# переход return_date из NULL в значение запускает возвратный триггер
+# (приём из db/02_seed.sql).
 BASE_DATA = (
     "INSERT INTO library (id, name, address, is_central) VALUES"
     " (1, 'Центральный фонд', 'г. Город, ул. Книжная, 1', 1)",
@@ -25,8 +28,9 @@ BASE_DATA = (
     "INSERT INTO app_user (id, login, password_hash, role, reader_id) VALUES"
     " (2, 'reader1', 'not-a-real-hash', 'reader', 1)",
     "INSERT INTO loan (id, copy_id, reader_id, loan_date, due_date,"
-    " return_date, issued_by_app_user_id) VALUES"
-    " (1, 2, 1, '2026-12-01', '2026-12-21', '2026-12-20', 1)",
+    " issued_by_app_user_id) VALUES"
+    " (1, 2, 1, '2026-12-01', '2026-12-21', 1)",
+    "UPDATE loan SET return_date = '2026-12-20' WHERE id = 1",
     "INSERT INTO request (id, requester_library_id, book_id, quantity,"
     " date_until, status, created_by_app_user_id, reviewed_by_app_user_id,"
     " created_at, reviewed_at) VALUES"
@@ -113,12 +117,8 @@ VIOLATIONS = (
 # пропускает: у экземпляра нет открытой передачи, date_until равен дате
 # заявки, returned_at заполнен. Затем передача 2 открывается успешно,
 # а открытие передачи 3 (оператор проверки) — дубликат открытого
-# экземпляра. BASE_DATA вставляет закрытую выдачу 1 одним оператором —
-# возврат (trg_loan_au) при этом не срабатывает, и экземпляр 2 остаётся
-# on_loan; повторная установка return_date запускает возврат и возвращает
-# экземпляру статус available (он нужен и проверке 18).
+# экземпляра.
 SETUP_SECOND_OPEN_TRANSFER = (
-    "UPDATE loan SET return_date = '2026-12-20' WHERE id = 1",
     "INSERT INTO request (id, requester_library_id, book_id, quantity,"
     " date_until, status, created_by_app_user_id, reviewed_by_app_user_id,"
     " created_at, reviewed_at) VALUES"

@@ -79,7 +79,9 @@ BEGIN
   SET @from_loan_trigger = NULL;
 END$$
 
--- 3. Возврат (заполнение return_date) возвращает экземпляру available
+-- 3. Возврат (переход return_date из NULL в значение) возвращает
+--    экземпляру available; изменение уже возвращённой выдачи по другим
+--    колонкам статус экземпляра не трогает
 CREATE TRIGGER trg_loan_au AFTER UPDATE ON loan
 FOR EACH ROW
 BEGIN
@@ -88,7 +90,7 @@ BEGIN
     SET @from_loan_trigger = NULL;
     RESIGNAL;
   END;
-  IF NEW.return_date IS NOT NULL THEN
+  IF OLD.return_date IS NULL AND NEW.return_date IS NOT NULL THEN
     SET @from_loan_trigger = 1;
     UPDATE copy SET status = 'available' WHERE id = NEW.copy_id;
     SET @from_loan_trigger = NULL;
