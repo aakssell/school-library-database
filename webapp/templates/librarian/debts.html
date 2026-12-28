@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+<!--
+  Должники библиотеки: просроченные выдачи читателей и просроченные
+  исходящие передачи экземпляров; у каждой строки — число дней просрочки.
+-->
+{% block title %}Должники{% endblock %}
+{% block content %}
+<h2>Должники</h2>
+
+<h3>Просроченные выдачи</h3>
+{% if loans %}
+<table>
+  <tr>
+    <th>Читатель</th>
+    <th>Билет</th>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Дата выдачи</th>
+    <th>Срок возврата</th>
+    <th>Статус</th>
+  </tr>
+  {% for loan in loans %}
+  <tr>
+    <td><a href="{{ up }}/readers/{{ loan.reader_id }}">{{ loan.reader_name }}</a></td>
+    <td>{{ loan.ticket_number }}</td>
+    <td>{{ loan.book_title }}</td>
+    <td>{{ loan.inventory_number }}</td>
+    <td>{{ loan.loan_date|rus_date }}</td>
+    <td>{{ loan.due_date|rus_date }}</td>
+    <td>{{ loan.status_text }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Просроченных выдач нет</p>
+{% endif %}
+
+<h3>Просроченные передачи</h3>
+{% if transfers %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Передана библиотеке</th>
+    <th>Пользование до</th>
+    <th>Статус</th>
+  </tr>
+  {% for transfer in transfers %}
+  <tr>
+    <td>{{ transfer.book_title }}</td>
+    <td>{{ transfer.inventory_number }}</td>
+    <td>{{ transfer.to_library_name }}</td>
+    <td>{{ transfer.date_until|rus_date }}</td>
+    <td>{{ transfer.status_text }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Просроченных передач нет</p>
+{% endif %}
+{% endblock %}

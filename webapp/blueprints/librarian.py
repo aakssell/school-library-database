@@ -1,9 +1,11 @@
 # Автор: Кошелева Екатерина
-"""Чертёж librarian: фонд и карточки книг (задача 7), читатели (задача 8)."""
+"""Чертёж librarian: фонд и карточки книг (задача 7), читатели (задача 8),
+выдачи и должники (задача 9)."""
 
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 import mysql.connector
 from flask import (Blueprint, Response, abort, current_app, flash, redirect,
@@ -100,6 +102,44 @@ SQL_UPDATE_READER_USER_PASSWORD = """UPDATE v_app_user_reader_own
 SQL_READER_LOANS = """SELECT * FROM v_loan_info WHERE reader_id = %s
     ORDER BY return_date IS NULL DESC, due_date, id"""
 
+# --- Выдачи и должники ---
+
+SQL_LOANS_OVERDUE = """
+SELECT *, DATEDIFF(CURDATE(), due_date) AS days_overdue FROM v_loan_info
+    WHERE return_date IS NULL AND due_date < CURDATE() ORDER BY due_date, id"""
+SQL_LOANS_OPEN = """SELECT * FROM v_loan_info WHERE return_date IS NULL
+    ORDER BY due_date, id"""
+SQL_LOANS_RETURNED = """SELECT * FROM v_loan_info WHERE return_date IS NOT NULL
+    ORDER BY return_date DESC, id"""
+SQL_LOANS_ALL = """SELECT * FROM v_loan_info
+    ORDER BY return_date IS NULL DESC, due_date, id"""
+SQL_LOANS_BY_READER = """
+SELECT * FROM v_loan_info WHERE reader_id = %s
+    ORDER BY return_date IS NULL DESC, due_date, id"""
+SQL_READERS_ACTIVE = """
+SELECT id, last_name, first_name, patronymic FROM v_reader
+    WHERE status = 'active' ORDER BY last_name, first_name"""
+SQL_READER_ACTIVE_ID = "SELECT id FROM v_reader WHERE id = %s AND status = 'active'"
+SQL_COPY_ISSUABLE_ID = "SELECT id FROM v_copy_for_issue WHERE id = %s"
+SQL_COPIES_FOR_ISSUE = """
+SELECT c.id, c.inventory_number, b.title
+FROM v_copy_for_issue c JOIN v_book_all b ON b.id = c.book_id
+ORDER BY b.title, c.inventory_number"""
+SQL_INSERT_LOAN = """INSERT INTO v_loan (copy_id, reader_id, loan_date,
+                      due_date, issued_by_app_user_id)
+    VALUES (%s, %s, CURDATE(), %s, %s)"""
+SQL_RETURN_LOAN = """UPDATE v_loan SET return_date = CURDATE()
+    WHERE id = %s AND return_date IS NULL"""
+SQL_LOAN_BY_ID = "SELECT id, due_date, return_date FROM v_loan WHERE id = %s"
+SQL_EXTEND_LOAN = """UPDATE v_loan SET due_date = %s
+    WHERE id = %s AND return_date IS NULL"""
+SQL_TRANSFERS_OVERDUE = """
+SELECT t.*, DATEDIFF(CURDATE(), t.date_until) AS days_overdue,
+       l.name AS to_library_name
+FROM v_transfer_out t JOIN v_library l ON l.id = t.transferred_to_library_id
+WHERE t.returned_at IS NULL AND t.date_until < CURDATE()
+ORDER BY t.date_until, t.id"""
+
 # Нецифровые знаки (дефисы, пробелы) отбрасываются из введённого ISBN.
 _ISBN_NOT_DIGIT = re.compile(r'\D')
 
@@ -134,6 +174,39 @@ TEXT_FIRST_NAME_REQUIRED = 'Укажите имя'
 TEXT_PASSWORD_SHORT = 'Пароль — не менее 8 знаков'
 TEXT_READER_ALREADY = 'Читатель уже обработан'
 TEXT_READER_NO_ACCOUNT = 'У читателя нет учётной записи для входа'
+
+# Русские тексты страниц выдач и должников.
+TEXT_READER_NOT_ACTIVE = 'Читатель не найден среди активных читателей библиотеки'
+TEXT_COPY_NOT_ISSUABLE = 'Экземпляр недоступен для выдачи'
+TEXT_DUE_REQUIRED = 'Укажите срок возврата'
+TEXT_DUE_BEFORE_TODAY = 'Срок возврата не может быть раньше даты выдачи'
+TEXT_NEW_DUE_REQUIRED = 'Укажите новый срок'
+TEXT_DUE_NOT_LATER = 'Новый срок должен быть позже текущего'
+TEXT_LOAN_RETURNED = 'Книга уже возвращена'
+TEXT_LOAN_CLOSED = 'Выдача уже закрыта'
+
+# Сообщения об успешных действиях с выдачами.
+MSG_LOAN_ISSUED = 'Выдача оформлена'
+MSG_LOAN_RETURNED = 'Возврат принят'
+MSG_LOAN_EXTENDED = 'Срок возврата продлён'
+
+# Фильтры списка выдач: имя параметра — SQL-константа (без склейки WHERE);
+# запрос с reader_id имеет приоритет над фильтром.
+_LOAN_FILTERS = {
+    'all': SQL_LOANS_ALL,
+    'open': SQL_LOANS_OPEN,
+    'overdue': SQL_LOANS_OVERDUE,
+    'returned': SQL_LOANS_RETURNED,
+}
+_LOAN_FILTER_LABELS = {
+    'all': 'Все',
+    'open': 'Открытые',
+    'overdue': 'Просроченные',
+    'returned': 'Возвращённые',
+}
+
+# Срок выдачи по умолчанию в форме оформления.
+_DEFAULT_LOAN_DAYS = 14
 
 
 # --- Фонд ---
@@ -650,6 +723,157 @@ def _render_reader_form() -> str:
     values = {name: request.form.get(name) or ''
               for name in ('last_name', 'first_name', 'patronymic', 'login')}
     return render_template('librarian/reader_form.html', values=values)
+
+
+# --- Выдачи и должники ---
+
+
+@bp.route('/librarian/loans')
+@role_required('librarian')
+def loans() -> str:
+    """Список выдач с фильтром и форма оформления выдачи."""
+    conn = get_db()
+    filter_name = (request.args.get('filter') or '').strip()
+    if filter_name not in _LOAN_FILTERS:
+        filter_name = 'all'
+    reader_raw = (request.args.get('reader_id') or '').strip()
+    if reader_raw.isdigit():
+        rows = db.fetch_all(conn, SQL_LOANS_BY_READER, (int(reader_raw),))
+    else:
+        rows = db.fetch_all(conn, _LOAN_FILTERS[filter_name])
+    for row in rows:
+        row['status_text'] = loan_status(row['due_date'], row['return_date'])
+    readers = db.fetch_all(conn, SQL_READERS_ACTIVE)
+    issue_copies = db.fetch_all(conn, SQL_COPIES_FOR_ISSUE)
+    default_due = date.today() + timedelta(days=_DEFAULT_LOAN_DAYS)
+    filters = list(_LOAN_FILTER_LABELS.items())
+    return render_template('librarian/loans.html', loans=rows,
+                           filters=filters, filter_name=filter_name,
+                           readers=readers, issue_copies=issue_copies,
+                           default_due=default_due)
+
+
+@bp.route('/librarian/loans/issue', methods=['POST'])
+@role_required('librarian')
+def loan_issue() -> Response:
+    """Оформление выдачи: проверки, вставка и запись в журнал."""
+    conn = get_db()
+    reader_raw = (request.form.get('reader_id') or '').strip()
+    copy_raw = (request.form.get('copy_id') or '').strip()
+    reader_id = int(reader_raw) if reader_raw.isdigit() else 0
+    copy_id = int(copy_raw) if copy_raw.isdigit() else 0
+    # Читатель — активный читатель своей библиотеки.
+    if db.fetch_one(conn, SQL_READER_ACTIVE_ID, (reader_id,)) is None:
+        flash(TEXT_READER_NOT_ACTIVE, 'error')
+        return redirect(url_for('librarian.loans'))
+    # Срок возврата — не раньше даты выдачи (сегодня).
+    due_raw = (request.form.get('due_date') or '').strip()
+    try:
+        due_date = date.fromisoformat(due_raw)
+    except ValueError:
+        flash(TEXT_DUE_REQUIRED, 'error')
+        return redirect(url_for('librarian.loans'))
+    if due_date < date.today():
+        flash(TEXT_DUE_BEFORE_TODAY, 'error')
+        return redirect(url_for('librarian.loans'))
+    # Экземпляр доступен библиотеке для выдачи (свой или переданный ей);
+    # ошибки триггеров базы — последняя линия защиты.
+    if db.fetch_one(conn, SQL_COPY_ISSUABLE_ID, (copy_id,)) is None:
+        flash(TEXT_COPY_NOT_ISSUABLE, 'error')
+        return redirect(url_for('librarian.loans'))
+    try:
+        loan_id = db.execute(conn, SQL_INSERT_LOAN,
+                             (copy_id, reader_id, due_date,
+                              current_user()['id']))
+        db.log_action(conn, current_user(), 'loan_issue', 'loan', loan_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('оформление выдачи: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+        return redirect(url_for('librarian.loans'))
+    flash(MSG_LOAN_ISSUED)
+    return redirect(url_for('librarian.loans'))
+
+
+@bp.route('/librarian/loans/<int:loan_id>/return', methods=['POST'])
+@role_required('librarian')
+def loan_return(loan_id: int) -> Response:
+    """Возврат книги: дата возврата; статус экземпляра меняет триггер."""
+    conn = get_db()
+    try:
+        affected = db.execute(conn, SQL_RETURN_LOAN, (loan_id,))
+        if affected == 0:
+            # 0 строк — чужой id (404) или уже возвращённая выдача.
+            if db.fetch_one(conn, SQL_LOAN_BY_ID, (loan_id,)) is None:
+                abort(404)
+            flash(TEXT_LOAN_RETURNED, 'error')
+            return redirect(url_for('librarian.loans'))
+        db.log_action(conn, current_user(), 'loan_return', 'loan', loan_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('возврат книги: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+    else:
+        flash(MSG_LOAN_RETURNED)
+    return redirect(url_for('librarian.loans'))
+
+
+@bp.route('/librarian/loans/<int:loan_id>/extend', methods=['POST'])
+@role_required('librarian')
+def loan_extend(loan_id: int) -> Response:
+    """Продление срока открытой выдачи на дату позже текущей."""
+    conn = get_db()
+    loan = db.fetch_one(conn, SQL_LOAN_BY_ID, (loan_id,))
+    if loan is None:
+        abort(404)
+    if loan['return_date'] is not None:
+        flash(TEXT_LOAN_CLOSED, 'error')
+        return redirect(url_for('librarian.loans'))
+    due_raw = (request.form.get('due_date') or '').strip()
+    try:
+        new_due = date.fromisoformat(due_raw)
+    except ValueError:
+        flash(TEXT_NEW_DUE_REQUIRED, 'error')
+        return redirect(url_for('librarian.loans'))
+    if new_due <= loan['due_date']:
+        flash(TEXT_DUE_NOT_LATER, 'error')
+        return redirect(url_for('librarian.loans'))
+    try:
+        affected = db.execute(conn, SQL_EXTEND_LOAN, (new_due, loan_id))
+        if affected == 0:
+            # Открытую выдачу с более поздним сроком изменить нельзя
+            # впустую: 0 строк означает, что выдачу закрыли.
+            flash(TEXT_LOAN_CLOSED, 'error')
+            return redirect(url_for('librarian.loans'))
+        db.log_action(conn, current_user(), 'loan_extend', 'loan', loan_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('продление выдачи: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+    else:
+        flash(MSG_LOAN_EXTENDED)
+    return redirect(url_for('librarian.loans'))
+
+
+@bp.route('/librarian/debts')
+@role_required('librarian')
+def debts() -> str:
+    """Должники: просроченные выдачи и просроченные исходящие передачи."""
+    conn = get_db()
+    loans_rows = db.fetch_all(conn, SQL_LOANS_OVERDUE)
+    for row in loans_rows:
+        # loan_status даёт «Просрочена», число дней — из days_overdue.
+        row['status_text'] = (
+            f"{loan_status(row['due_date'], row['return_date'])}"
+            f" на {row['days_overdue']} дней")
+    transfers = db.fetch_all(conn, SQL_TRANSFERS_OVERDUE)
+    for row in transfers:
+        row['status_text'] = f"Просрочена на {row['days_overdue']} дней"
+    return render_template('librarian/debts.html', loans=loans_rows,
+                           transfers=transfers)
 
 
 # --- Вспомогательные функции ---

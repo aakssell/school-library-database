@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+<!--
+  Выдачи библиотеки: список с фильтром (все, открытые, просроченные,
+  возвращённые), возврат и продление открытых выдач, форма оформления
+  выдачи (читатель, экземпляр, срок по умолчанию «сегодня + 14 дней»).
+-->
+{% block title %}Выдачи{% endblock %}
+{% block content %}
+<h2>Выдачи</h2>
+
+<form method="get" action="{{ up }}/loans" class="form">
+  <label>Показать
+    <select name="filter">
+      {% for code, label in filters %}
+      <option value="{{ code }}"{% if code == filter_name %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Показать</button>
+</form>
+
+{% if loans %}
+<table>
+  <tr>
+    <th>Читатель</th>
+    <th>Билет</th>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Дата выдачи</th>
+    <th>Срок возврата</th>
+    <th>Статус</th>
+    <th>Действия</th>
+  </tr>
+  {% for loan in loans %}
+  <tr>
+    <td><a href="{{ up }}/readers/{{ loan.reader_id }}">{{ loan.reader_name }}</a></td>
+    <td>{{ loan.ticket_number }}</td>
+    <td>{{ loan.book_title }}</td>
+    <td>{{ loan.inventory_number }}</td>
+    <td>{{ loan.loan_date|rus_date }}</td>
+    <td>{{ loan.due_date|rus_date }}</td>
+    <td>{{ loan.status_text }}</td>
+    <td class="actions">
+      {% if loan.return_date is none %}
+      <form method="post" action="{{ up }}/loans/{{ loan.id }}/return">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Возврат</button>
+      </form>
+      <form method="post" action="{{ up }}/loans/{{ loan.id }}/extend">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="date" name="due_date" required>
+        <button type="submit">Продлить</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Выдач нет</p>
+{% endif %}
+
+<h3>Оформление выдачи</h3>
+<form method="post" action="{{ up }}/loans/issue" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Читатель
+    <select name="reader_id" required>
+      {% for reader in readers %}
+      <option value="{{ reader.id }}">{{ reader.last_name }} {{ reader.first_name }}{% if reader.patronymic %} {{ reader.patronymic }}{% endif %}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Экземпляр
+    <select name="copy_id" required>
+      {% for copy in issue_copies %}
+      <option value="{{ copy.id }}">{{ copy.title }} (инв. {{ copy.inventory_number }})</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Срок возврата
+    <input type="date" name="due_date" value="{{ default_due.isoformat() }}" required>
+  </label>
+  <button type="submit">Оформить выдачу</button>
+</form>
+{% endblock %}
