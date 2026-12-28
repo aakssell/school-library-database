@@ -1,5 +1,6 @@
 # Автор: Кошелева Екатерина
-# Проверка функций и представлений db/03_views.sql (задача 3).
+# Проверка функций и представлений db/03_views.sql (задача 3);
+# представления для экранов приложения (задача 1 плана веб-приложения).
 # Проверки выполняются от root; @lib и @reader_id задаются в pre,
 # как их будет устанавливать приложение после входа пользователя.
 
@@ -19,6 +20,9 @@ LOAN_OWN = {1: {3, 5}, 2: {1, 2}, 3: {4}}
 
 # v_my_loan при @reader_id 1 / 4
 MY_LOAN = {1: {1, 2}, 4: {3, 5}}
+
+# v_loan_info при @lib 1 / 2 (задача 1 плана веб-приложения)
+LOAN_INFO = {1: {3, 5}, 2: {1, 2}}
 
 # v_catalog: пары «фамилия автора — название» по порядку
 # (None — книга без автора, выводится в конце).
@@ -293,9 +297,192 @@ def run() -> bool:
         "WHERE table_schema = 'library_network'")
     actual = int(rows[0][0])
     ok_all = dblib.check(
-        f'{num:02d}. information_schema.views: 25 представлений',
-        actual == 25,
-        f'ожидалось 25, получено {actual}',
+        f'{num:02d}. information_schema.views: 29 представлений',
+        actual == 29,
+        f'ожидалось 29, получено {actual}',
+    ) and ok_all
+
+    # Представления для экранов приложения (задача 1 плана веб-приложения)
+
+    ok_all = _check_view_ids(23, ok_all, 'v_loan_info', LOAN_INFO)
+
+    num = 24
+    rows = dblib.query(
+        'SELECT reader_name, book_title, inventory_number FROM v_loan_info '
+        'WHERE id = 1', pre=_pre_lib(2))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f'{num:02d}. v_loan_info при @lib = 2: у выдачи 1 reader_name '
+        "'Иванов Иван', book_title 'Ревизор', inventory_number 'Ш1-2'",
+        row == ['Иванов Иван', 'Ревизор', 'Ш1-2'],
+        f'получено {row}',
+    ) and ok_all
+
+    num = 25
+    rows = dblib.query(
+        'SELECT id, book_title, transfer_count, returned_count '
+        'FROM v_request_info', pre=_pre_lib(3))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f'{num:02d}. v_request_info при @lib = 3: заявка 1, book_title '
+        "'Ревизор', transfer_count = 1, returned_count = 0",
+        row == ['1', 'Ревизор', '1', '0'],
+        f'получено {row}',
+    ) and ok_all
+
+    num = 26
+    empty = not dblib.query('SELECT id FROM v_request_info', pre=_pre_lib(2))
+    ok_all = dblib.check(
+        f'{num:02d}. v_request_info при @lib = 2: пусто (заявок нет)',
+        empty,
+        'у библиотеки 2 нет заявок',
+    ) and ok_all
+
+    num = 27
+    rows = dblib.query(
+        'SELECT book_title, inventory_number FROM v_my_loan WHERE id = 1',
+        pre=_pre_reader(1))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f'{num:02d}. v_my_loan при @reader_id = 1: у выдачи 1 book_title '
+        "'Ревизор', inventory_number 'Ш1-2'",
+        row == ['Ревизор', 'Ш1-2'],
+        f'получено {row}',
+    ) and ok_all
+
+    num = 28
+    rows = dblib.query(
+        'SELECT COUNT(*) FROM information_schema.columns '
+        "WHERE table_schema = 'library_network' AND table_name = 'v_my_loan' "
+        "AND column_name IN ('reader_id', 'issued_by_app_user_id')")
+    found = int(rows[0][0])
+    ok_all = dblib.check(
+        f'{num:02d}. v_my_loan: столбцов reader_id и issued_by_app_user_id '
+        'в представлении нет',
+        found == 0,
+        f'найдено {found}',
+    ) and ok_all
+
+    num = 29
+    rows = dblib.query('SELECT status, ticket_number FROM v_my_reader',
+                       pre=_pre_reader(2))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f'{num:02d}. v_my_reader при @reader_id = 2: статус pending, '
+        'билет не присвоен',
+        row is not None and row[0] == 'pending' and _cell(row[1]) is None,
+        f'получено {row}',
+    ) and ok_all
+
+    num = 30
+    rows = dblib.query('SELECT ticket_number FROM v_my_reader',
+                       pre=_pre_reader(1))
+    ticket = rows[0][0] if rows else None
+    ok_all = dblib.check(
+        f"{num:02d}. v_my_reader при @reader_id = 1: билет 'Б-0001'",
+        ticket == 'Б-0001',
+        f'получено {ticket!r}',
+    ) and ok_all
+
+    num = 31
+    rows = dblib.query(
+        'SELECT login FROM v_app_user_reader_own ORDER BY login',
+        pre=_pre_lib(2))
+    logins = {row[0] for row in rows}
+    ok_all = dblib.check(
+        f'{num:02d}. v_app_user_reader_own при @lib = 2: логины '
+        '{reader1, reader2}',
+        logins == {'reader1', 'reader2'},
+        f'получены {sorted(logins)}',
+    ) and ok_all
+
+    # Запись через v_app_user_reader_own: чужому читателю — 1369, своему —
+    # проходит; блокировка чужой строки — 0 строк. После проверки строки
+    # удаляются, чтобы не задеть остальные проверки.
+    num = 32
+    code = dblib.error_code(
+        'INSERT INTO v_app_user_reader_own (login, password_hash, '
+        'mysql_pwd_enc, role, reader_id) '
+        "VALUES ('reader10', 'not-a-real-hash', NULL, 'reader', 3)",
+        pre=_pre_lib(2))
+    dblib.query(
+        "INSERT INTO reader (last_name, first_name, library_id, status) "
+        "VALUES ('Своякова', 'Софья', 2, 'pending')", pre=dblib.USE_DB)
+    rows = dblib.query(
+        "SELECT id FROM reader WHERE last_name = 'Своякова'", pre=dblib.USE_DB)
+    own_reader_id = int(rows[0][0]) if rows else 0
+    rows = dblib.query(
+        'INSERT INTO v_app_user_reader_own (login, password_hash, '
+        'mysql_pwd_enc, role, reader_id) '
+        f"VALUES ('reader10', 'not-a-real-hash', NULL, 'reader', "
+        f'{own_reader_id}); SELECT ROW_COUNT()',
+        pre=_pre_lib(2))
+    inserted = int(rows[-1][0])
+    rows = dblib.query(
+        'UPDATE v_app_user_reader_own SET is_blocked = 1 WHERE reader_id = 3; '
+        'SELECT ROW_COUNT()', pre=_pre_lib(2))
+    updated = int(rows[-1][0])
+    dblib.query("DELETE FROM app_user WHERE login = 'reader10'; "
+                "DELETE FROM reader WHERE last_name = 'Своякова'",
+                pre=dblib.USE_DB)
+    ok_all = dblib.check(
+        f'{num:02d}. v_app_user_reader_own при @lib = 2: вставка учётной '
+        'записи читателю 3 (чужая библиотека) — ошибка 1369; вставка своему '
+        'новому читателю — 1 строка; блокировка чужой строки — 0 строк',
+        code == 1369 and inserted == 1 and updated == 0,
+        f'код {code}, вставлено {inserted}, обновлено {updated}',
+    ) and ok_all
+
+    num = 33
+    rows = dblib.query(
+        'SELECT inventory_number, owner_library_id FROM v_transfer_in',
+        pre=_pre_lib(3))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f"{num:02d}. v_transfer_in при @lib = 3: inventory_number 'ЦФ-2', "
+        'owner_library_id = 1',
+        row == ['ЦФ-2', '1'],
+        f'получено {row}',
+    ) and ok_all
+
+    num = 34
+    rows = dblib.query(
+        'SELECT inventory_number, transferred_to_library_id '
+        'FROM v_transfer_out', pre=_pre_lib(1))
+    row = rows[0] if rows else None
+    ok_all = dblib.check(
+        f"{num:02d}. v_transfer_out при @lib = 1: inventory_number 'ЦФ-2', "
+        'transferred_to_library_id = 3',
+        row == ['ЦФ-2', '3'],
+        f'получено {row}',
+    ) and ok_all
+
+    num = 35
+    dblib.query(
+        'INSERT INTO action_log (app_user_id, action, entity, entity_id) '
+        "VALUES (1, 'issue', 'loan', 1)", pre=dblib.USE_DB)
+    rows = dblib.query('SELECT login FROM v_action_log_own', pre=_pre_lib(2))
+    logins = {row[0] for row in rows}
+    ok_all = dblib.check(
+        f"{num:02d}. v_action_log_own при @lib = 2: после вставки строки "
+        "журнала от пользователя 1 в выборке login = 'librarian2'",
+        logins == {'librarian2'},
+        f'получены {sorted(logins)}',
+    ) and ok_all
+
+    num = 36
+    dblib.run_daily('2027-01-10')
+    rows = dblib.query(
+        'SELECT loan_id, reader_name FROM v_notification ORDER BY loan_id',
+        pre=_pre_lib(2))
+    actual = [tuple(row) for row in rows]
+    expected = [('1', 'Иванов Иван'), ('2', 'Иванов Иван')]
+    ok_all = dblib.check(
+        f'{num:02d}. v_notification при @lib = 2 после запуска обработки '
+        '2027-01-10: две строки (выдачи 1 и 2), у обеих reader_name '
+        "'Иванов Иван'",
+        actual == expected,
+        f'ожидалось {expected}, получено {actual}',
     ) and ok_all
 
     return ok_all

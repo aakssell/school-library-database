@@ -35,6 +35,7 @@ GRANT SELECT, INSERT, UPDATE ON library_network.v_loan TO r_librarian;
 GRANT SELECT, INSERT ON library_network.v_request TO r_librarian;
 GRANT SELECT, UPDATE ON library_network.v_transfer_return TO r_librarian;
 GRANT INSERT ON library_network.v_action_log TO r_librarian;
+GRANT SELECT, INSERT, UPDATE ON library_network.v_app_user_reader_own TO r_librarian;
 
 -- Представления только для чтения
 GRANT SELECT ON library_network.v_library TO r_librarian;
@@ -48,6 +49,8 @@ GRANT SELECT ON library_network.v_catalog TO r_librarian;
 GRANT SELECT ON library_network.v_catalog_free TO r_librarian;
 GRANT SELECT ON library_network.v_notification TO r_librarian;
 GRANT SELECT ON library_network.v_action_log_own TO r_librarian;
+GRANT SELECT ON library_network.v_loan_info TO r_librarian;
+GRANT SELECT ON library_network.v_request_info TO r_librarian;
 
 -- Читатель: доступ к базе и функции чтения переменной сессии
 GRANT USAGE ON library_network.* TO r_reader;
@@ -60,6 +63,7 @@ GRANT INSERT ON library_network.v_reader_signup TO r_reader;
 GRANT INSERT ON library_network.v_app_user_signup TO r_reader;
 GRANT SELECT, UPDATE ON library_network.v_my_notification TO r_reader;
 GRANT SELECT ON library_network.v_my_loan TO r_reader;
+GRANT SELECT ON library_network.v_my_reader TO r_reader;
 
 -- Общий каталог и проверка входа
 GRANT SELECT ON library_network.v_library TO r_reader;

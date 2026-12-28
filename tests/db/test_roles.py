@@ -246,6 +246,40 @@ def run() -> bool:
             f'читатель добавлен: {reader_added}, '
             f'пользователь добавлен: {user_added}',
         ) and ok_all
+
+        # Права на представления экранов приложения (задача 1 плана
+        # веб-приложения): библиотекарю — своя библиотека, читателю —
+        # только личные данные.
+        num = 13
+        wrong = []
+        for view in ('v_loan_info', 'v_request_info',
+                     'v_app_user_reader_own'):
+            code = _error_code(f'SELECT COUNT(*) FROM {view}', 't_lib2',
+                               passwords, _pre(ROLE_LIBRARIAN, library_id=2))
+            if code is not None:
+                wrong.append(f'{view}: код {code}')
+        code = _error_code('SELECT COUNT(*) FROM v_my_reader', 't_lib2',
+                           passwords, _pre(ROLE_LIBRARIAN, library_id=2))
+        ok_all = dblib.check(
+            f'{num:02d}. t_lib2 (SET ROLE r_librarian): SELECT из '
+            'v_loan_info, v_request_info, v_app_user_reader_own проходит; '
+            'из v_my_reader — ошибка 1142',
+            not wrong and code == 1142,
+            f'ошибки чтения: {wrong}; v_my_reader: код {code}',
+        ) and ok_all
+
+        num = 14
+        rows = _query('SELECT COUNT(*) FROM v_my_reader', 't_reader',
+                      passwords, _pre(ROLE_READER, reader_id=1))
+        count = int(rows[0][0])
+        code = _error_code('SELECT COUNT(*) FROM v_loan_info', 't_reader',
+                           passwords, _pre(ROLE_READER, reader_id=1))
+        ok_all = dblib.check(
+            f'{num:02d}. t_reader при @reader_id = 1: SELECT из v_my_reader '
+            'проходит (1 строка); из v_loan_info — ошибка 1142',
+            count == 1 and code == 1142,
+            f'строк {count}, код {code}',
+        ) and ok_all
     finally:
         for login, _role in ACCOUNTS:
             dblib.drop_test_account(login)
