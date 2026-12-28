@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime
+from dataclasses import replace
 
 import mysql.connector
 from flask import Flask
@@ -34,6 +35,7 @@ SQL_INSERT_ACTION_LOG = """INSERT INTO v_action_log
 SQL_UPDATE_READER = "UPDATE v_reader SET patronymic = %s WHERE id = %s"
 SQL_ROOT_ACTION_LOG = """SELECT id, app_user_id, entity_id FROM action_log
     WHERE app_user_id = %s AND action = %s AND entity = %s AND entity_id = %s"""
+SQL_PROCESSLIST_STAFF = "SELECT COUNT(*) AS n FROM information_schema.processlist WHERE user = %s"
 
 # Операторы, вызывающие ошибки MySQL для проверки db_error_text.
 SQL_STATUS_VIA_COPY = "UPDATE v_copy_own SET status = %s WHERE id = %s"
@@ -228,3 +230,20 @@ def run(ctx: dict) -> None:
 
     lconn.close()
     aconn.close()
+
+    # 12. Ошибка активации: подключение закрывается, ошибка поднимается
+    s_bad = replace(s, db_name='library_network_absent')
+    try:
+        db.staff_connection(s_bad, user101)
+        exc = None
+    except mysql.connector.Error as caught:
+        exc = caught
+    dblib.check('активация: ошибка неизвестной базы поднята', exc is not None,
+                'ошибки нет')
+    if exc is not None:
+        # ссылка на исключение держит кадр staff_connection: утечку видно
+        # в processlist, если подключение не закрыто явно
+        count = weblib.root_rows(SQL_PROCESSLIST_STAFF, ('staff_101',))[0]['n']
+        dblib.check('активация: неудачное подключение закрыто', count == 0,
+                    f'открыто подключений staff_101: {count}')
+        del exc

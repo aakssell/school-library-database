@@ -7,9 +7,9 @@ from __future__ import annotations
 import re
 
 import mysql.connector
-from cryptography.fernet import Fernet
 from mysql.connector import MySQLConnection
 
+from webapp import crypto
 from webapp.settings import Settings
 
 # Протокол подключения: без выбора базы, SET ROLE раньше USE, курсоры
@@ -51,12 +51,20 @@ def _connect(s: Settings, user: str, password: str) -> MySQLConnection:
         autocommit=False, charset='utf8mb4')
 
 
-def _activate(conn: MySQLConnection, set_role_sql: str, s: Settings) -> None:
-    """Включить роль, затем выбрать базу (протокол подключения)."""
-    cur = conn.cursor()
-    cur.execute(set_role_sql)
-    conn.database = s.db_name
-    cur.close()
+def _activate(conn: MySQLConnection, set_role_sql: str, s: Settings,
+              session_vars: tuple[tuple[str, tuple], ...] = ()) -> None:
+    """Включить роль, выбрать базу, задать переменные сессии; при ошибке
+    подключение закрывается, исключение поднимается дальше."""
+    try:
+        cur = conn.cursor()
+        cur.execute(set_role_sql)
+        conn.database = s.db_name
+        for sql, params in session_vars:
+            cur.execute(sql, params)
+        cur.close()
+    except Exception:
+        conn.close()
+        raise
 
 
 def shared_connection(s: Settings) -> MySQLConnection:
@@ -74,22 +82,21 @@ def staff_connection(s: Settings, user: dict) -> MySQLConnection:
     except KeyError:
         raise ValueError(
             f"staff_connection: неожиданная роль {user['role']!r}") from None
-    password = Fernet(s.staff_key).decrypt(user['mysql_pwd_enc'])
-    conn = _connect(s, f"staff_{user['id']}", password.decode('utf-8'))
-    _activate(conn, set_role_sql, s)
+    password = crypto.decrypt(s.staff_key, user['mysql_pwd_enc'])
+    conn = _connect(s, f"staff_{user['id']}", password)
     if user['role'] == 'librarian':
-        cur = conn.cursor()
-        cur.execute(SQL_SET_LIB, (user['library_id'],))
-        cur.close()
+        session_vars = ((SQL_SET_LIB, (user['library_id'],)),)
+    else:
+        session_vars = ()
+    _activate(conn, set_role_sql, s, session_vars)
     return conn
 
 
 def reader_connection(s: Settings, reader_id: int) -> MySQLConnection:
     """Общее подключение с SET @reader_id."""
-    conn = shared_connection(s)
-    cur = conn.cursor()
-    cur.execute(SQL_SET_READER_ID, (reader_id,))
-    cur.close()
+    conn = _connect(s, s.app_reader_user, s.app_reader_password)
+    _activate(conn, SQL_SET_ROLE_READER, s,
+              ((SQL_SET_READER_ID, (reader_id,)),))
     return conn
 
 

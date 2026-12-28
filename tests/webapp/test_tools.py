@@ -1,0 +1,278 @@
+# Автор: Кошелева Екатерина
+# Проверки шифрования и инструментов администратора (задача 3 плана).
+# Пароли проверок случайные, живут только в памяти и нигде не печатаются.
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import replace
+
+import mysql.connector
+from werkzeug.security import check_password_hash
+
+import dblib
+import webapp.db as db
+from webapp import crypto
+from webapp.tools import _root, staff
+
+SQL_USER_BY_LOGIN = """SELECT id, login, password_hash, mysql_pwd_enc, role,
+    library_id, reader_id, is_blocked FROM app_user WHERE login = %s"""
+SQL_DELETE_APP_USER = "DELETE FROM app_user WHERE id = %s"
+SQL_CURRENT_ROLE = "SELECT CURRENT_ROLE() AS role"
+
+ROLE_READER = 'r_reader'
+ROLE_LIBRARIAN = 'r_librarian'
+ROLE_MAIN_ADMIN = 'r_main_admin'
+
+
+def _try_connect(login: str, password: str):
+    """Войти в MySQL учётной записью login; ошибка или None при успехе."""
+    try:
+        conn = mysql.connector.connect(
+            host=dblib.HOST, port=int(dblib.PORT), user=login, password=password)
+    except mysql.connector.Error as exc:
+        return exc
+    conn.close()
+    return None
+
+
+def _try_set_role(login: str, password: str, mysql_role: str):
+    """Войти в MySQL и включить mysql_role; ошибка или None при успехе."""
+    try:
+        conn = mysql.connector.connect(
+            host=dblib.HOST, port=int(dblib.PORT), user=login, password=password)
+    except mysql.connector.Error as exc:
+        return exc
+    try:
+        cur = conn.cursor()
+        # mysql_role — константа проверки, не пользовательские данные
+        cur.execute(f'SET ROLE {mysql_role}')
+        cur.close()
+    except mysql.connector.Error as exc:
+        return exc
+    finally:
+        conn.close()
+    return None
+
+
+def _row(root, login: str) -> dict:
+    """Строка app_user по логину напрямую через root."""
+    return _root.root_rows(root, SQL_USER_BY_LOGIN, (login,))[0]
+
+
+def _cleanup(root, app_user_id: int) -> None:
+    """Удалить созданные проверкой строку app_user и учётную запись staff_<id>."""
+    dblib.drop_test_account(f'staff_{app_user_id}')
+    _root.root_exec(root, SQL_DELETE_APP_USER, (app_user_id,))
+
+
+def run(ctx: dict) -> None:
+    """Прогон проверок шифрования и инструментов администратора."""
+    s = ctx['settings']
+    root = _root.root_connection()
+    try:
+        _check_crypto()
+        _check_add_staff(root, s)
+        _check_add_staff_rejections(root, s)
+        _check_set_password(root, s)
+        _check_set_role(root, s)
+        _check_set_blocked(root, s, ctx)
+        _check_set_reader_password(root, s)
+        _check_ensure_app_reader(root, s, ctx)
+        _check_repair_roles(root, s)
+    finally:
+        root.close()
+
+
+def _check_crypto() -> None:
+    """1. Шифрование: обратимость, чужой ключ, неверный токен, размер токена."""
+    key = crypto.generate_key()
+    text = 'пароль приложения 123'
+    token = crypto.encrypt(key, text)
+    dblib.check('crypto: decrypt(encrypt(...)) возвращает исходный текст',
+                crypto.decrypt(key, token) == text
+                and isinstance(token, bytes), str(len(token)))
+    try:
+        crypto.decrypt(crypto.generate_key(), token)
+        wrong_key = False
+    except ValueError:
+        wrong_key = True
+    dblib.check('crypto: чужой ключ — ValueError', wrong_key, 'ошибки нет')
+    try:
+        crypto.decrypt(key, b'not-a-token')
+        bad_token = False
+    except ValueError:
+        bad_token = True
+    dblib.check('crypto: неверный токен — ValueError', bad_token, 'ошибки нет')
+    password24 = secrets.token_urlsafe(18)  # ровно 24 знака
+    token24 = crypto.encrypt(key, password24)
+    dblib.check('crypto: токен для пароля из 24 знаков не длиннее 255 байт',
+                len(password24) == 24 and len(token24) <= 255, str(len(token24)))
+
+
+def _check_add_staff(root, s) -> None:
+    """2. add_staff: строка, хэш, расшифрованный пароль MySQL, активная роль."""
+    login = 't_newlib'
+    app_password = secrets.token_urlsafe(12)
+    new_id = staff.add_staff(root, s, login, 'librarian', 3, app_password)
+    try:
+        row = _row(root, login)
+        dblib.check('add_staff: строка app_user с ролью librarian и библиотекой 3',
+                    row['id'] == new_id and row['role'] == 'librarian'
+                    and row['library_id'] == 3 and row['reader_id'] is None
+                    and row['is_blocked'] == 0,
+                    f"role={row['role']} library={row['library_id']}")
+        dblib.check('add_staff: хэш проходит check_password_hash',
+                    check_password_hash(row['password_hash'], app_password), '')
+        mysql_password = crypto.decrypt(s.staff_key, row['mysql_pwd_enc'])
+        err = _try_set_role(f'staff_{new_id}', mysql_password, ROLE_LIBRARIAN)
+        dblib.check('add_staff: расшифрованный пароль подходит, роль активна',
+                    err is None, 'SET ROLE r_librarian не прошёл')
+    finally:
+        _cleanup(root, new_id)
+    dblib.check('add_staff: проверка удаляет строку и учётную запись',
+                not _root.root_rows(root, SQL_USER_BY_LOGIN, (login,)), 'строка осталась')
+
+
+def _check_add_staff_rejections(root, s) -> None:
+    """3. add_staff: неверная роль, библиотека, повторный логин — ValueError."""
+    cases = (
+        ('add_staff: librarian без библиотеки — ValueError', 't_probe_a', 'librarian', None),
+        ('add_staff: неизвестная роль — ValueError', 't_probe_b', 'boss', 2),
+        ('add_staff: повторный логин — ValueError', 't_librarian2', 'librarian', 2),
+    )
+    for label, login, role, library_id in cases:
+        try:
+            staff.add_staff(root, s, login, role, library_id, 'pw-123456')
+            ok = False
+        except ValueError:
+            ok = True
+        dblib.check(label, ok, 'ошибки нет')
+    probe_rows = (_root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_a',))
+                  + _root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_b',)))
+    dblib.check('add_staff: отклонённые вызовы не создают строк', not probe_rows,
+                'созданы лишние строки')
+
+
+def _check_set_password(root, s) -> None:
+    """4. set_password: хэш обновлён, старый пароль MySQL не подходит."""
+    login = 't_setpwd'
+    old_app = secrets.token_urlsafe(12)
+    new_app = secrets.token_urlsafe(12)
+    row_id = staff.add_staff(root, s, login, 'librarian', 2, old_app)
+    account = f'staff_{row_id}'
+    try:
+        old_mysql = crypto.decrypt(s.staff_key, _row(root, login)['mysql_pwd_enc'])
+        staff.set_password(root, s, login, new_app)
+        row = _row(root, login)
+        new_mysql = crypto.decrypt(s.staff_key, row['mysql_pwd_enc'])
+        dblib.check('set_password: хэш обновлён на новый пароль приложения',
+                    check_password_hash(row['password_hash'], new_app)
+                    and not check_password_hash(row['password_hash'], old_app), '')
+        dblib.check('set_password: старый пароль MySQL не подходит',
+                    _try_connect(account, old_mysql) is not None, 'вход прошёл')
+        dblib.check('set_password: новый пароль MySQL подходит',
+                    _try_connect(account, new_mysql) is None, 'вход отказан')
+    finally:
+        _cleanup(root, row_id)
+
+
+def _check_set_role(root, s) -> None:
+    """5. set_role: строка изменена, новая роль выдана, старая отозвана."""
+    login = 't_setrole'
+    app_password = secrets.token_urlsafe(12)
+    row_id = staff.add_staff(root, s, login, 'librarian', 2, app_password)
+    account = f'staff_{row_id}'
+    mysql_password = crypto.decrypt(s.staff_key, _row(root, login)['mysql_pwd_enc'])
+    try:
+        staff.set_role(root, s, login, 'main_admin', None)
+        row = _row(root, login)
+        dblib.check('set_role: строка переведена на main_admin без библиотеки',
+                    row['role'] == 'main_admin' and row['library_id'] is None,
+                    f"role={row['role']} library={row['library_id']}")
+        dblib.check('set_role: SET ROLE r_main_admin проходит',
+                    _try_set_role(account, mysql_password, ROLE_MAIN_ADMIN) is None,
+                    'SET ROLE не прошёл')
+        dblib.check('set_role: старая роль r_librarian отозвана',
+                    _try_set_role(account, mysql_password, ROLE_LIBRARIAN) is not None,
+                    'r_librarian всё ещё доступна')
+    finally:
+        _cleanup(root, row_id)
+    try:
+        staff.set_role(root, s, 't_reader1', 'librarian', 2)
+        reader_rejected = False
+    except ValueError:
+        reader_rejected = True
+    dblib.check('set_role: перевод читателя — ValueError', reader_rejected,
+                'ошибки нет')
+
+
+def _check_set_blocked(root, s, ctx: dict) -> None:
+    """6. set_blocked: флаг в строке и блокировка учётной записи MySQL."""
+    account = 'staff_101'
+    password = ctx['staff_passwords'][101]
+    staff.set_blocked(root, s, 't_librarian2', True)
+    row = _row(root, 't_librarian2')
+    dblib.check('set_blocked(True): is_blocked = 1', row['is_blocked'] == 1,
+                f"is_blocked={row['is_blocked']}")
+    dblib.check('set_blocked(True): вход в MySQL отказан',
+                _try_connect(account, password) is not None, 'вход прошёл')
+    staff.set_blocked(root, s, 't_librarian2', False)
+    row = _row(root, 't_librarian2')
+    dblib.check('set_blocked(False): is_blocked = 0', row['is_blocked'] == 0,
+                f"is_blocked={row['is_blocked']}")
+    err = _try_connect(account, password)
+    dblib.check('set_blocked(False): вход в MySQL снова проходит', err is None,
+                '' if err is None else f'errno={err.errno}')
+
+
+def _check_set_reader_password(root, s) -> None:
+    """7. set_reader_password: обновляется только хэш читателя."""
+    new_password = secrets.token_urlsafe(12)
+    staff.set_reader_password(root, s, 't_reader1', new_password)
+    row = _row(root, 't_reader1')
+    dblib.check('set_reader_password: хэш строки 105 обновлён',
+                row['id'] == 105
+                and check_password_hash(row['password_hash'], new_password),
+                f"id={row['id']}")
+    dblib.check('set_reader_password: mysql_pwd_enc остаётся пустым',
+                row['mysql_pwd_enc'] is None, 'значение не пустое')
+    try:
+        staff.set_reader_password(root, s, 't_librarian2', 'pw-123456')
+        only_reader = False
+    except ValueError:
+        only_reader = True
+    dblib.check('set_reader_password: не-читателю — ValueError', only_reader,
+                'ошибки нет')
+
+
+def _check_ensure_app_reader(root, s, ctx: dict) -> None:
+    """8. ensure_app_reader: новый пароль, повторный вызов, стенд восстановлен."""
+    first = staff.ensure_app_reader(root, s)
+    second = staff.ensure_app_reader(root, s)
+    dblib.check('ensure_app_reader: повторный вызов проходит без ошибки',
+                isinstance(second, str) and second != first, 'пароль не обновлён')
+    probe = replace(s, app_reader_password=second)
+    conn = db.shared_connection(probe)
+    row = db.fetch_one(conn, SQL_CURRENT_ROLE)
+    conn.close()
+    dblib.check('ensure_app_reader: общее подключение работает, r_reader активна',
+                row is not None and ROLE_READER in row['role'], repr(row))
+    # восстановить пароль стенда: следующие модули используют cfg['settings']
+    dblib.drop_test_account(s.app_reader_user)
+    restored = dblib.create_test_account(s.app_reader_user, ROLE_READER)
+    ctx['settings'] = replace(s, app_reader_password=restored)
+
+
+def _check_repair_roles(root, s) -> None:
+    """9. repair_roles: роли выданы всем учётным записям сотрудников."""
+    granted = staff.repair_roles(root, s)
+    dblib.check('repair_roles: выданы роли четырём учётным записям стенда',
+                granted == 4, str(granted))
+    row = _row(root, 't_librarian2')
+    conn = db.staff_connection(s, row)
+    current = db.fetch_one(conn, SQL_CURRENT_ROLE)
+    conn.close()
+    dblib.check('repair_roles: библиотекарь 101 работает после repair',
+                current is not None and ROLE_LIBRARIAN in current['role'],
+                repr(current))
