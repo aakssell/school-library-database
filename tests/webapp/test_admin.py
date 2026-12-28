@@ -28,6 +28,9 @@ SQL_BOOK_AUTHOR = """SELECT a.last_name FROM book_author ba
 SQL_REQUEST_BY_ID = """SELECT status, reviewed_by_app_user_id, quantity,
     date_until FROM request WHERE id = %s"""
 SQL_REQUEST_ID_BY_BOOK = "SELECT id FROM request WHERE book_id = %s ORDER BY id"
+SQL_COUNT_COPIES = "SELECT COUNT(*) AS n FROM copy"
+SQL_ARCHIVE_BOOK6 = "UPDATE book SET is_archived = 1 WHERE id = 6"
+SQL_UNARCHIVE_BOOK6 = "UPDATE book SET is_archived = 0 WHERE id = 6"
 SQL_TRANSFERS_BY_REQUEST = "SELECT id FROM transfer WHERE request_id = %s"
 SQL_TRANSFER_BY_COPY = """SELECT request_id, date_from, date_until
     FROM transfer WHERE copy_id = %s"""
@@ -48,6 +51,7 @@ SQL_COUNT_COPY_FOR_ISSUE = "SELECT COUNT(*) AS n FROM v_copy_for_issue WHERE id 
 # Тексты страниц администратора, которые проверяет задача 11.
 STATUS_PENDING = 'На рассмотрении'
 TEXT_LIB1 = 'Школьная библиотека № 1'
+TEXT_CARD_NOT_FOUND = 'Карточка не найдена'
 TEXT_CENTRAL = 'Центральный фонд'
 TEXT_CENTRAL_FIRST = 'Сначала выделяются экземпляры центрального фонда'
 TEXT_TOO_MANY = 'Выбрано больше экземпляров, чем запрошено'
@@ -195,6 +199,26 @@ def run(ctx: dict) -> None:
     dblib.check('админ: экземпляр 7 снова available',
                 len(rows) == 1 and rows[0]['status'] == 'available',
                 repr(rows))
+
+    # 4бис. Экземпляр не добавляется по архивной карточке.
+    weblib.root_exec(SQL_ARCHIVE_BOOK6)
+    rows = weblib.root_rows(SQL_COUNT_COPIES)
+    copies_before = rows[0]['n'] if rows else 0
+    response = client.post('/admin/copies/add', data={
+        'book_id': '6', 'library_id': '3', 'inventory_number': 'Ш2-99',
+        'csrf_token': token}, follow_redirects=True)
+    dblib.check('админ: архивная карточка — «Карточка не найдена»',
+                response.status_code == 200
+                and _has_text(response, TEXT_CARD_NOT_FOUND),
+                f'код {response.status_code}')
+    rows = weblib.root_rows(SQL_COPY_BY_INVENTORY, ('Ш2-99',))
+    rows_count = weblib.root_rows(SQL_COUNT_COPIES)
+    dblib.check('админ: экземпляр архивной карточки не создан, счётчик '
+                'экземпляров не вырос',
+                not rows and len(rows_count) == 1
+                and rows_count[0]['n'] == copies_before,
+                repr((rows, rows_count)))
+    weblib.root_exec(SQL_UNARCHIVE_BOOK6)
 
     # 5. Карточки выбранной библиотеки и весь каталог без фильтра.
     response = client.get('/admin/books?library_id=2')

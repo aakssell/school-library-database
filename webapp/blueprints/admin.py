@@ -63,6 +63,8 @@ LEFT JOIN author a ON a.id = ba.author_id
 WHERE b.is_archived = 0
 ORDER BY a.id IS NULL, a.last_name, a.first_name, a.patronymic, b.title"""
 SQL_COPY_BY_ID = "SELECT id, owner_library_id FROM copy WHERE id = %s"
+SQL_BOOK_FOR_COPY = """SELECT id, title, isbn FROM book
+    WHERE id = %s AND is_archived = 0"""
 SQL_INSERT_COPY = """INSERT INTO copy (book_id, owner_library_id, inventory_number)
     VALUES (%s, %s, %s)"""
 SQL_UPDATE_COPY_STATUS = "UPDATE copy SET status = %s WHERE id = %s"
@@ -312,7 +314,7 @@ def _save_copy() -> Response:
     book = None
     if book_id_raw.isdigit():
         # Архивную карточку пополнять нельзя: отбор по is_archived = 0.
-        book = db.fetch_one(conn, SQL_BOOK_BY_ID, (int(book_id_raw),))
+        book = db.fetch_one(conn, SQL_BOOK_FOR_COPY, (int(book_id_raw),))
     if book is None:
         flash(TEXT_CARD_NOT_FOUND, 'error')
         return redirect(url_for('admin.copy_add'))
