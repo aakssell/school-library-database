@@ -11,7 +11,8 @@ venv/
 # Node.js — если появится в веб-приложении
 node_modules/
 dist/
-build/
+# только корневой build/ (не вложенные, например docs/paper/build/)
+/build/
 
 # Бинарные файлы БД — воспроизводятся из SQL-скриптов; в репозиторий идут сами скрипты
 *.db
@@ -32,6 +33,11 @@ webapp/instance/
 
 # Временные файлы Office (блокировки открытых документов Word/Excel/PowerPoint)
 ~$*
+
+# Курсовая записка: генерируемые артефакты сборки (воспроизводятся скриптами)
+docs/paper/build/reference.docx
+docs/paper/build/facts.json
+docs/paper/build/out/
 
 # Системные файлы
 Thumbs.db

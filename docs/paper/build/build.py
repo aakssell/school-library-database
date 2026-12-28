@@ -1,0 +1,447 @@
+# Автор: Кошелева Екатерина
+"""Сборка записки: Markdown -> pandoc -> DOCX (docs/coursework/… .docx).
+
+Порядок работы: подстановка чисел из facts.json, генерация приложений
+А, Б, В и Д из файлов репозитория, два прогона pandoc (второй — с числами
+о самой записке), постобработка python-docx: перенос оглавления после
+титульного листа, центрирование заголовков структурных элементов,
+номер и пробел в заголовках глав, запрет разрыва строк таблиц, метаданные.
+Запуск из корня проекта:
+    .venv\\Scripts\\python.exe docs\\paper\\build\\build.py
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from docx import Document
+from docx.oxml.ns import qn
+
+BUILD_DIR = Path(__file__).resolve().parent
+CONTENT_DIR = BUILD_DIR.parent / "content"
+ROOT = BUILD_DIR.parents[2]
+OUT_DIR = BUILD_DIR / "out"
+REFERENCE = BUILD_DIR / "reference.docx"
+FACTS = BUILD_DIR / "facts.json"
+TITLE_XML = CONTENT_DIR / "00_title.xml"
+FINAL_DOCX = ROOT / "docs" / "coursework" / "Poyasnitelnaya_zapiska.docx"
+MANIFEST = OUT_DIR / "appendix_sources.json"
+
+AUTHOR = "Кошелева Екатерина"
+WORK_TITLE = "Проектирование базы данных школьной библиотеки"
+
+LABEL = re.compile(r"\{\{\s*([fd])\.(\w+)\s*\}\}")
+
+# Сведения о работе (подставляются во второй сборке по самой записке).
+DOC_FACTS_KEYS = ("chapters", "figures", "tables", "appendices")
+
+# Приложения, собираемые из файлов репозитория. mode: listing — файл
+# входит как листинг; scenarios — файл входит как текст (заголовки
+# переводятся в ненумерованные, шапка заменяется заголовком приложения).
+APPENDICES = [
+    {
+        "label": "А", "status": "обязательное",
+        "title": "SQL-скрипт схемы базы данных",
+        "files": [("db/01_schema.sql", "Схема базы данных", "listing")],
+    },
+    {
+        "label": "Б", "status": "обязательное",
+        "title": "Триггеры и плановое событие уведомлений",
+        "files": [
+            ("db/05_triggers.sql", "Триггеры контроля выдачи и возврата", "listing"),
+            ("db/06_notification_trigger.sql", "Триггер уведомлений", "listing"),
+            ("db/07_event.sql", "Плановое событие суточной обработки", "listing"),
+        ],
+    },
+    {
+        "label": "В", "status": "обязательное",
+        "title": "Сценарии тестирования базы данных",
+        "files": [("docs/test-scenarios.md", None, "scenarios")],
+    },
+    {
+        "label": "Д", "status": "справочное",
+        "title": "Листинги ключевых модулей приложения",
+        "files": [
+            ("webapp/db.py", "Модуль доступа к данным", "listing"),
+            ("webapp/crypto.py", "Модуль шифрования секретов", "listing"),
+            ("webapp/security.py", "Модуль CSRF-защиты", "listing"),
+        ],
+    },
+]
+
+# Сценарии: строки-преголовки файла, которые заменяет шапка приложения.
+SCENARIOS_PREAMBLE_END = "Автор: Кошелева Екатерина"
+
+
+def fail(message: str) -> None:
+    """Остановить сборку с объяснением."""
+    print(f"ОШИБКА СБОРКИ: {message}")
+    sys.exit(1)
+
+
+def para_text(p) -> str:
+    """Текст абзаца: w:t, разрывы строк и табуляция."""
+    parts: list[str] = []
+    for node in p.iter():
+        if node.tag == qn("w:t"):
+            parts.append(node.text or "")
+        elif node.tag in (qn("w:br"), qn("w:cr")):
+            parts.append("\n")
+        elif node.tag == qn("w:tab"):
+            parts.append("\t")
+    return "".join(parts)
+
+
+def para_style(p) -> str:
+    """Идентификатор стиля абзаца."""
+    pPr = p.find(qn("w:pPr"))
+    if pPr is None:
+        return ""
+    ps = pPr.find(qn("w:pStyle"))
+    return ps.get(qn("w:val")) if ps is not None else ""
+
+
+# ---------- Подстановка меток ----------
+
+def substitute(text: str, facts: dict, doc_facts: dict) -> str:
+    """Подставить метки {{f.*}} и {{d.*}}; неизвестная метка — сбой."""
+
+    def _replace(m: re.Match) -> str:
+        kind, key = m.group(1), m.group(2)
+        if kind == "f":
+            if key not in facts:
+                fail(f"метка {{{{f.{key}}}}} отсутствует в facts.json — запустите facts.py")
+            return str(facts[key])
+        if key not in DOC_FACTS_KEYS:
+            fail(f"неизвестная метка документа {{{{d.{key}}}}}")
+        if key not in doc_facts:
+            fail(f"нет числа о записке для метки {{{{d.{key}}}}}")
+        return str(doc_facts[key])
+
+    return LABEL.sub(_replace, text)
+
+
+def read_inputs() -> list[Path]:
+    """Файлы глав в порядке имён (00_title.xml читается отдельно)."""
+    files = sorted(CONTENT_DIR.glob("*.md"))
+    if not files:
+        fail(f"в {CONTENT_DIR} нет файлов глав (.md)")
+    if not TITLE_XML.is_file():
+        fail(f"нет {TITLE_XML} — запустите make_title.py")
+    if not REFERENCE.is_file():
+        fail(f"нет {REFERENCE} — запустите make_reference.py")
+    if not FACTS.is_file():
+        fail(f"нет {FACTS} — запустите facts.py")
+    return files
+
+
+# ---------- Приложения из файлов репозитория ----------
+
+def _fence(text: str, language: str | None) -> str:
+    """Блок кода с ограждением длиннее трёх обратных апострофов."""
+    backticks = "````"
+    lang = language or ""
+    return f"{backticks}{lang}\n{text}\n{backticks}\n"
+
+
+def _scenarios_body(path: Path) -> str:
+    """Текст сценариев: без шапки, заголовки — ненумерованные."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    cut = 0
+    for idx, line in enumerate(lines):
+        if line.strip() == SCENARIOS_PREAMBLE_END:
+            cut = idx + 1
+            break
+    body: list[str] = []
+    for line in lines[cut:]:
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m and "{-}" not in line:
+            body.append(f"{m.group(1)} {m.group(2)} {{-}}")
+        else:
+            body.append(line)
+    return "\n".join(body).strip() + "\n"
+
+
+def appendix_markdown() -> tuple[str, list[dict]]:
+    """Markdown приложений и манифест включённых файлов."""
+    parts: list[str] = []
+    manifest: list[dict] = []
+    for app in APPENDICES:
+        parts.append(f"# ПРИЛОЖЕНИЕ {app['label']} {{-}}\n")
+        parts.append('::: {custom-style="AppendixStatus"}\n')
+        parts.append(f"({app['status']})\n")
+        parts.append(":::\n")
+        parts.append('::: {custom-style="AppendixTitle"}\n')
+        parts.append(f"{app['title']}\n")
+        parts.append(":::\n")
+        for rel_path, subtitle, mode in app["files"]:
+            source = ROOT / rel_path
+            if not source.is_file():
+                fail(f"файл приложения {app['label']} не найден: {source}")
+            text = source.read_text(encoding="utf-8", errors="replace").rstrip("\n")
+            if subtitle:
+                parts.append(f"## {subtitle} {{-}}\n")
+            if mode == "scenarios":
+                parts.append(_scenarios_body(source))
+                manifest.append(
+                    {"label": app["label"], "path": rel_path, "mode": "markdown"}
+                )
+            else:
+                language = "sql" if source.suffix == ".sql" else "python"
+                parts.append(_fence(text, language))
+                manifest.append(
+                    {"label": app["label"], "path": rel_path, "mode": "listing"}
+                )
+    return "\n".join(parts), manifest
+
+
+# ---------- Прогоны pandoc ----------
+
+def run_pandoc(inputs: list[Path], output: Path) -> None:
+    """Собрать DOCX pandoc с эталоном стилей и оглавлением."""
+    cmd = [
+        "pandoc",
+        *(str(p) for p in inputs),
+        "--reference-doc", str(REFERENCE),
+        "--number-sections",
+        "--toc", "--toc-depth=3",
+        "--metadata", "toc-title=СОДЕРЖАНИЕ",
+        "--syntax-highlighting=none",
+        "--resource-path", str(CONTENT_DIR),
+        "-o", str(output),
+    ]
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8"
+    )
+    if result.stdout.strip():
+        print("pandoc:", result.stdout.strip())
+    if result.returncode != 0:
+        fail(f"pandoc завершился с кодом {result.returncode}: {result.stderr.strip()}")
+    if result.stderr.strip():
+        print("pandoc (предупреждения):", result.stderr.strip())
+
+
+def document_counts(docx_path: Path) -> dict[str, int]:
+    """Числа о самой записке: главы, рисунки, таблицы, приложения."""
+    doc = Document(str(docx_path))
+    counts = {"chapters": 0, "figures": 0, "tables": 0, "appendices": 0}
+    for p in doc.element.body.iter(qn("w:p")):
+        sid = para_style(p)
+        text = para_text(p).strip()
+        if sid == "Heading1":
+            if re.match(r"^\d", text):
+                counts["chapters"] += 1
+            elif text.startswith("ПРИЛОЖЕНИЕ"):
+                counts["appendices"] += 1
+        elif sid == "ImageCaption" and text.startswith("Рисунок"):
+            counts["figures"] += 1
+        elif sid == "TableCaption" and text.startswith("Таблица"):
+            counts["tables"] += 1
+    return counts
+
+
+# ---------- Постобработка DOCX ----------
+
+def _toc_sdt(body) -> object | None:
+    """Элемент SDT с полем оглавления."""
+    for el in body.iterchildren():
+        if el.tag == qn("w:sdt"):
+            instr = " ".join(
+                node.text or "" for node in el.iter(qn("w:instrText"))
+            )
+            if "TOC" in instr:
+                return el
+    return None
+
+
+def _move_toc_after_title(body) -> None:
+    """Перенести блок оглавления сразу после титульного листа.
+
+    Pandoc ставит оглавление первым элементом тела; титульный лист идёт
+    следом и заканчивается абзацем с разрывом секции (первый sectPr).
+    Оглавление переносится сразу за этот абзац.
+    """
+    sdt = _toc_sdt(body)
+    if sdt is None:
+        fail("в документе нет блока оглавления")
+    title_break = None
+    for el in body.iterchildren():
+        if el.tag == qn("w:p"):
+            pPr = el.find(qn("w:pPr"))
+            if pPr is not None and pPr.find(qn("w:sectPr")) is not None:
+                title_break = el
+                break
+    if title_break is None:
+        fail("не найден разрыв секции титульного листа")
+    if sdt.getprevious() is title_break:
+        return
+    body.remove(sdt)
+    title_break.addnext(sdt)
+
+
+def _is_all_caps(text: str) -> bool:
+    """Заголовок структурного элемента: только прописные буквы и цифры."""
+    return bool(re.search(r"[А-ЯЁA-Z]", text)) and text == text.upper()
+
+
+def _format_headings(body) -> None:
+    """Заголовки: пробел после номера, структурные — по центру."""
+    for p in body.iter(qn("w:p")):
+        sid = para_style(p)
+        if sid not in ("Heading1", "Heading2", "Heading3"):
+            continue
+        # Пробел вместо табуляции после номера раздела.
+        for run in p.findall(qn("w:r")):
+            if run.find(qn("w:t")) is None and run.find(qn("w:tab")) is not None:
+                run.remove(run.find(qn("w:tab")))
+                text = run.makeelement(qn("w:t"), {qn("xml:space"): "preserve"})
+                text.text = " "
+                run.append(text)
+        # Структурные элементы — по центру, без отступа первой строки.
+        text = para_text(p).strip()
+        if sid == "Heading1" and _is_all_caps(text):
+            pPr = p.get_or_add_pPr()
+            jc = pPr.find(qn("w:jc"))
+            if jc is None:
+                jc = pPr.makeelement(qn("w:jc"), {})
+                pPr.append(jc)
+            jc.set(qn("w:val"), "center")
+            ind = pPr.find(qn("w:ind"))
+            if ind is None:
+                ind = pPr.makeelement(qn("w:ind"), {})
+                pPr.append(ind)
+            ind.set(qn("w:firstLine"), "0")
+
+
+def _fix_tables(body) -> None:
+    """Строки таблиц данных не переносятся между страницами."""
+    for tbl in body.iter(qn("w:tbl")):
+        tblPr = tbl.find(qn("w:tblPr"))
+        if tblPr is None:
+            continue
+        style = tblPr.find(qn("w:tblStyle"))
+        if style is None or style.get(qn("w:val")) != "Table":
+            continue
+        for row in tbl.findall(qn("w:tr")):
+            trPr = row.find(qn("w:trPr"))
+            if trPr is None:
+                trPr = row.makeelement(qn("w:trPr"), {})
+                row.insert(0, trPr)
+            if trPr.find(qn("w:cantSplit")) is None:
+                trPr.append(trPr.makeelement(qn("w:cantSplit"), {}))
+
+
+def _strip_listing_char_style(body) -> None:
+    """В листингах убрать знаковый стиль Verbatim Char (перебивает 9 пт)."""
+    for p in body.iter(qn("w:p")):
+        if para_style(p) != "SourceCode":
+            continue
+        for rPr in p.iter(qn("w:rPr")):
+            rStyle = rPr.find(qn("w:rStyle"))
+            if rStyle is not None and rStyle.get(qn("w:val")) == "VerbatimChar":
+                rPr.remove(rStyle)
+
+
+def _check_footer(doc: Document) -> None:
+    """Убедиться, что колонтитул с номером страницы попал в сборку."""
+    xml = doc.element.body.xml
+    if "footerReference" not in xml:
+        fail(
+            "pandoc не перенёс колонтитул из reference.docx —"
+            " пересоберите эталон make_reference.py"
+        )
+
+
+def postprocess(docx_in: Path, docx_out: Path) -> None:
+    """Постобработка сборки и запись итогового документа."""
+    doc = Document(str(docx_in))
+    body = doc.element.body
+    _check_footer(doc)
+    _move_toc_after_title(body)
+    _format_headings(body)
+    _fix_tables(body)
+    _strip_listing_char_style(body)
+    cp = doc.core_properties
+    cp.author = AUTHOR
+    cp.title = WORK_TITLE
+    docx_out.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(docx_out))
+
+
+# ---------- Сборка ----------
+
+def _write_temp(name: str, text: str) -> Path:
+    """Промежуточный Markdown-файл в build/out."""
+    path = OUT_DIR / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _content_temp(files: list[Path], facts: dict, doc_facts: dict) -> list[Path]:
+    """Главы с подставленными числами — во временные файлы."""
+    temp: list[Path] = []
+    for source in files:
+        text = source.read_text(encoding="utf-8")
+        substituted = substitute(text, facts, doc_facts)
+        temp.append(_write_temp(f"content__{source.name}", substituted))
+    return temp
+
+
+def _title_temp() -> Path:
+    """Титульный лист как блок raw openxml."""
+    xml = TITLE_XML.read_text(encoding="utf-8")
+    return _write_temp("_title.md", f"```{{=openxml}}\n{xml}\n```\n")
+
+
+def main() -> int:
+    """Собрать docs/coursework/Poyasnitelnaya_zapiska.docx."""
+    if shutil.which("pandoc") is None:
+        fail("pandoc не найден в PATH")
+    content_files = read_inputs()
+    facts = _load_facts()
+    appendix_md, manifest = appendix_markdown()
+    appendix_temp = _write_temp("_appendix.md", appendix_md)
+    title_temp = _title_temp()
+
+    # Первый прогон: числа о самой записке неизвестны, ставится ноль.
+    doc_facts = {key: 0 for key in DOC_FACTS_KEYS}
+    temp_content = _content_temp(content_files, facts, doc_facts)
+    pass1 = OUT_DIR / "_pass1.docx"
+    run_pandoc([title_temp, *temp_content, appendix_temp], pass1)
+    doc_facts = document_counts(pass1)
+    print(
+        "Числа о записке: глав {chapters}, рисунков {figures},"
+        " таблиц {tables}, приложений {appendices}".format(**doc_facts)
+    )
+
+    # Второй прогон: подставлены числа о самой записке.
+    temp_content = _content_temp(content_files, facts, doc_facts)
+    pass2 = OUT_DIR / "_pass2.docx"
+    run_pandoc([title_temp, *temp_content, appendix_temp], pass2)
+    postprocess(pass2, FINAL_DOCX)
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    MANIFEST.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Манифест приложений: {MANIFEST}")
+    print(f"Собран документ: {FINAL_DOCX}")
+    return 0
+
+
+def _load_facts() -> dict:
+    """Прочитать facts.json."""
+    data = json.loads(FACTS.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        fail("facts.json повреждён")
+    return data
+
+
+if __name__ == "__main__":
+    sys.exit(main())
