@@ -1,0 +1,245 @@
+# Автор: Кошелева Екатерина
+"""Чертёж auth: вход, выход, регистрация; средства разграничения доступа."""
+
+from __future__ import annotations
+
+import functools
+import re
+
+import mysql.connector
+from flask import (Blueprint, Response, abort, current_app, flash, g,
+                   redirect, render_template, request, session, url_for)
+from mysql.connector import MySQLConnection
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from webapp import db
+
+bp = Blueprint('auth', __name__)
+
+SQL_USER_BY_LOGIN = "SELECT * FROM v_app_user_login WHERE login = %s"
+SQL_USER_BY_ID = "SELECT * FROM v_app_user_login WHERE id = %s"
+SQL_READER_STATUS = "SELECT status FROM v_my_reader"
+SQL_INSERT_READER = """INSERT INTO v_reader_signup
+    (last_name, first_name, patronymic, library_id, status)
+    VALUES (%s, %s, %s, %s, 'pending')"""
+SQL_INSERT_APP_USER = """INSERT INTO v_app_user_signup
+    (login, password_hash, role, library_id, reader_id, is_blocked)
+    VALUES (%s, %s, 'reader', NULL, %s, 0)"""
+SQL_LIBRARIES = "SELECT id, name FROM v_library ORDER BY id"
+
+# Домашняя страница роли (маршруты задач 5–11 плана).
+_HOME_BY_ROLE = {
+    'reader': '/my/loans',
+    'librarian': '/librarian/copies',
+    'main_admin': '/admin',
+}
+
+# Логин 3–50 знаков: буквы (латиница и кириллица), цифры, _, -, .
+_LOGIN_RE = re.compile(r'[A-Za-zА-Яа-яЁё0-9_.-]{3,50}')
+
+# Сообщения об ошибках входа.
+_LOGIN_FAIL_TEXT = 'Неверный логин или пароль'
+_USER_BLOCKED_TEXT = 'Учётная запись заблокирована'
+_READER_BLOCKED_TEXT = 'Читательский билет заблокирован'
+_READER_REJECTED_TEXT = 'Читательский билет отклонён'
+_DB_UNAVAILABLE_TEXT = ('Учётная запись базы данных недоступна. '
+                        'Обратитесь к администратору')
+
+
+def current_user() -> dict | None:
+    """Текущий пользователь запроса (g.user) или None."""
+    return getattr(g, 'user', None)
+
+
+def load_user() -> None:
+    """Загрузить пользователя из сессии до запроса (общий before_request)."""
+    g.user = None
+    uid = session.get('uid')
+    if uid is None:
+        return
+    conn = _shared()
+    user = db.fetch_one(conn, SQL_USER_BY_ID, (uid,))
+    if user is None:
+        session.clear()
+        return
+    g.user = user
+    if user['role'] == 'reader':
+        # @reader_id задаётся на общем подключении до чтения v_my_reader.
+        db.execute(conn, db.SQL_SET_READER_ID, (user['reader_id'],))
+        row = db.fetch_one(conn, SQL_READER_STATUS)
+        g.user['reader_status'] = row['status'] if row else None
+
+
+def get_db() -> MySQLConnection:
+    """Подключение для обработки запроса: аноним и читатель — общее
+    (у читателя задан @reader_id), сотрудник — личное (g.db)."""
+    user = current_user()
+    if user is None or user['role'] == 'reader':
+        return _shared()
+    if g.get('db') is None:
+        g.db = db.staff_connection(current_app.config['SETTINGS'], user)
+    return g.db
+
+
+def login_required(view):
+    """Декоратор обработчика: без входа — переход на страницу входа."""
+
+    @functools.wraps(view)
+    def wrapped(**kwargs):
+        if current_user() is None:
+            return redirect('/login')
+        return view(**kwargs)
+
+    return wrapped
+
+
+def role_required(*roles: str):
+    """Декоратор обработчика: требует вход и одну из ролей, иначе 403."""
+
+    def decorator(view):
+        @login_required
+        @functools.wraps(view)
+        def wrapped(**kwargs):
+            if current_user()['role'] not in roles:
+                abort(403)
+            return view(**kwargs)
+
+        return wrapped
+
+    return decorator
+
+
+def _shared() -> MySQLConnection:
+    """Общее подключение app_reader запроса (создаётся при первом обращении)."""
+    if g.get('shared') is None:
+        g.shared = db.shared_connection(current_app.config['SETTINGS'])
+    return g.shared
+
+
+@bp.route('/login', methods=['GET', 'POST'])
+def login() -> Response | str:
+    """Страница входа: пароль, блокировки, статус билета, подключение."""
+    if request.method == 'POST':
+        error = _login_error()
+        if error is None:
+            session.clear()
+            session['uid'] = g.user['id']
+            return redirect(_HOME_BY_ROLE[g.user['role']])
+        flash(error, 'error')
+    return render_template('auth/login.html', form=request.form)
+
+
+@bp.route('/logout', methods=['POST'])
+def logout() -> Response:
+    """Выход: сессия очищается, переход в каталог."""
+    session.clear()
+    return redirect('/catalog')
+
+
+@bp.route('/register', methods=['GET', 'POST'])
+def register() -> Response | str:
+    """Регистрация читателя: проверки и запись одной транзакцией."""
+    if request.method == 'POST':
+        errors = validate_registration(request.form)
+        if not errors:
+            error = _save_registration(request.form)
+            if error is None:
+                flash('Регистрация выполнена. Войдите по логину и паролю.')
+                return redirect(url_for('auth.login'))
+            flash(error, 'error')
+        else:
+            for message in errors:
+                flash(message, 'error')
+    libraries = db.fetch_all(_shared(), SQL_LIBRARIES)
+    return render_template('auth/register.html',
+                           libraries=libraries, form=request.form)
+
+
+def _login_error() -> str | None:
+    """Проверить данные входа; None — вход разрешён (строка в g.user)."""
+    login_name = (request.form.get('login') or '').strip()
+    password = request.form.get('password') or ''
+    user = None
+    if login_name and password:
+        user = db.fetch_one(_shared(), SQL_USER_BY_LOGIN, (login_name,))
+    if user is None or not check_password_hash(user['password_hash'], password):
+        return _LOGIN_FAIL_TEXT
+    if user['is_blocked']:
+        return _USER_BLOCKED_TEXT
+    if user['role'] == 'reader':
+        db.execute(_shared(), db.SQL_SET_READER_ID, (user['reader_id'],))
+        row = db.fetch_one(_shared(), SQL_READER_STATUS)
+        status = row['status'] if row else None
+        if status == 'blocked':
+            return _READER_BLOCKED_TEXT
+        if status == 'rejected':
+            return _READER_REJECTED_TEXT
+        if status not in ('pending', 'active'):
+            return _LOGIN_FAIL_TEXT
+    else:
+        try:
+            conn = db.staff_connection(current_app.config['SETTINGS'], user)
+        except Exception as exc:
+            current_app.logger.error('личное подключение %s: %r',
+                                      user['login'], exc)
+            return _DB_UNAVAILABLE_TEXT
+        conn.close()
+    g.user = user
+    return None
+
+
+def validate_registration(form) -> list[str]:
+    """Проверить форму регистрации; пустой список — ошибок нет."""
+    errors: list[str] = []
+    last_name = (form.get('last_name') or '').strip()
+    first_name = (form.get('first_name') or '').strip()
+    login_name = (form.get('login') or '').strip()
+    password = form.get('password') or ''
+    password_confirm = form.get('password_confirm') or ''
+    library_raw = (form.get('library_id') or '').strip()
+
+    if not last_name:
+        errors.append('Укажите фамилию')
+    if not first_name:
+        errors.append('Укажите имя')
+    if _LOGIN_RE.fullmatch(login_name) is None:
+        errors.append('Логин — от 3 до 50 знаков: буквы, цифры, '
+                      'точка, дефис, подчёркивание')
+    if len(password) < 8:
+        errors.append('Пароль — не менее 8 знаков')
+    if password != password_confirm:
+        errors.append('Пароли не совпадают')
+
+    library_id = int(library_raw) if library_raw.isdigit() else None
+    if library_id is None or library_id not in _library_ids():
+        errors.append('Выберите библиотеку')
+
+    if _LOGIN_RE.fullmatch(login_name) is not None and db.fetch_one(
+            _shared(), SQL_USER_BY_LOGIN, (login_name,)) is not None:
+        errors.append('Такой логин уже занят')
+    return errors
+
+
+def _save_registration(form) -> str | None:
+    """Записать читателя и его пользователя одной транзакцией."""
+    conn = _shared()
+    try:
+        reader_id = db.execute(conn, SQL_INSERT_READER, (
+            form['last_name'].strip(), form['first_name'].strip(),
+            (form.get('patronymic') or '').strip() or None,
+            int(form['library_id'])))
+        db.execute(conn, SQL_INSERT_APP_USER, (
+            form['login'].strip(), generate_password_hash(form['password']),
+            reader_id))
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('регистрация: %r', exc)
+        return db.db_error_text(exc)
+    return None
+
+
+def _library_ids() -> set[int]:
+    """Идентификаторы библиотек сети из общего подключения."""
+    rows = db.fetch_all(_shared(), SQL_LIBRARIES)
+    return {row['id'] for row in rows}

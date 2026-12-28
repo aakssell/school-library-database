@@ -1,16 +1,31 @@
 # Автор: Кошелева Екатерина
-"""Сборка приложения Flask (каркас задачи 2; чертежи — в задаче 4)."""
+"""Сборка приложения Flask: настройки, CSRF, вход, загрузка пользователя,
+закрытие подключений, фильтр дат, страницы ошибок."""
 
 from __future__ import annotations
 
-from flask import Flask, g
+from collections.abc import Callable
 
+from flask import Flask, g, render_template
+
+from webapp.auth import bp as auth_bp, current_user, load_user
+from webapp.security import init_csrf
 from webapp.settings import Settings, load_settings
+
+# Русские заголовки и тексты страниц ошибок (код — заголовок, текст).
+_ERROR_PAGES = {
+    400: ('Неверный запрос',
+          'Запрос не проходит проверку защиты. Вернитесь на форму и повторите.'),
+    403: ('Доступ запрещён',
+          'У вашей учётной записи нет прав на эту страницу.'),
+    404: ('Страница не найдена',
+          'Такой страницы не существует.'),
+}
 
 
 def create_app(settings: Settings | None = None,
                testing: bool = False) -> Flask:
-    """Собрать приложение: настройки в config, закрытие подключений, фильтр дат."""
+    """Собрать приложение: настройки, CSRF, вход, закрытие подключений."""
     if settings is None:
         settings = load_settings()
     app = Flask(__name__)
@@ -20,6 +35,12 @@ def create_app(settings: Settings | None = None,
     app.config['SESSION_COOKIE_HTTPONLY'] = True
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
+    # Проверка CSRF выполняется первой: до загрузки пользователя и базы.
+    init_csrf(app)
+    app.register_blueprint(auth_bp)
+    app.before_request(load_user)
+    app.jinja_env.globals['current_user'] = current_user
+
     @app.teardown_request
     def _close_connections(error: BaseException | None) -> None:
         """Закрыть подключения запроса (g.db — сотрудника, g.shared — общее)."""
@@ -28,8 +49,23 @@ def create_app(settings: Settings | None = None,
             if conn is not None:
                 conn.close()
 
+    for code, (title, text) in _ERROR_PAGES.items():
+        app.register_error_handler(code, _error_page(code, title, text))
+
     app.jinja_env.filters['rus_date'] = rus_date
     return app
+
+
+def _error_page(
+        code: int, title: str,
+        text: str) -> Callable[[BaseException], tuple[str, int]]:
+    """Обработчик ошибки: русская страница error.html с кодом ответа."""
+
+    def handler(_error: BaseException) -> tuple[str, int]:
+        """Страница ошибки с русским текстом."""
+        return render_template('error.html', title=title, text=text), code
+
+    return handler
 
 
 def rus_date(value) -> str:

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+<!-- Самостоятельная регистрация читателя: билет проверит библиотекарь. -->
+{% block title %}Регистрация{% endblock %}
+{% block content %}
+<h2>Регистрация читателя</h2>
+<p>Заполните форму. Библиотекарь проверит заявку и откроет читательский билет.</p>
+<form method="post" action="{{ url_for('auth.register') }}" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Фамилия
+    <input type="text" name="last_name" maxlength="100"
+           value="{{ form.get('last_name', '') }}" required>
+  </label>
+  <label>Имя
+    <input type="text" name="first_name" maxlength="100"
+           value="{{ form.get('first_name', '') }}" required>
+  </label>
+  <label>Отчество (если есть)
+    <input type="text" name="patronymic" maxlength="100"
+           value="{{ form.get('patronymic', '') }}">
+  </label>
+  <label>Библиотека
+    <select name="library_id">
+      <option value="">— выберите библиотеку —</option>
+      {% for library in libraries %}
+        <option value="{{ library.id }}"{% if form.get('library_id') == library.id|string %} selected{% endif %}>
+          {{ library.name }}
+        </option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Логин
+    <input type="text" name="login" maxlength="50"
+           value="{{ form.get('login', '') }}" required>
+  </label>
+  <label>Пароль (не менее 8 знаков)
+    <input type="password" name="password" maxlength="128" required>
+  </label>
+  <label>Пароль ещё раз
+    <input type="password" name="password_confirm" maxlength="128" required>
+  </label>
+  <button type="submit">Зарегистрироваться</button>
+</form>
+<p>Уже есть учётная запись? <a href="{{ url_for('auth.login') }}">Войти</a></p>
+{% endblock %}

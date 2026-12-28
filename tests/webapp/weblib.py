@@ -17,6 +17,7 @@ import dblib
 
 if TYPE_CHECKING:
     from flask import Flask, FlaskClient
+    from werkzeug.test import TestResponse
 
 # Тестовые строки app_user (id 101–108); пароли приложению — случайный
 # cfg['app_password'] на всех, пароли MySQL — случайные на каждую запись.
@@ -108,6 +109,27 @@ def make_app(cfg: dict) -> Flask:
 def client(app: Flask) -> FlaskClient:
     """Тестовый клиент приложения."""
     return app.test_client()
+
+
+def csrf_token(client: FlaskClient) -> str:
+    """CSRF-токен сессии клиента после GET /login (страница его создаёт)."""
+    response = client.get('/login')
+    if response.status_code != 200:
+        raise AssertionError(f'GET /login: код {response.status_code}')
+    with client.session_transaction() as sess:
+        token = sess.get('csrf_token')
+    if token is None:
+        raise AssertionError('csrf_token отсутствует в сессии')
+    return token
+
+
+def login(client: FlaskClient, cfg: dict, login: str) -> TestResponse:
+    """POST /login с логином, паролем стенда и CSRF-токеном."""
+    return client.post('/login', data={
+        'login': login,
+        'password': cfg['app_password'],
+        'csrf_token': csrf_token(client),
+    })
 
 
 def _root_connection() -> MySQLConnection:

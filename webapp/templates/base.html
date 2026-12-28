@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+  Базовый шаблон страниц библиотечной сети: шапка, навигация по роли,
+  сообщения flash(), переменная up — префикс адресов панели
+  (/admin для главного администратора, иначе /librarian).
+-->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="author" content="Кошелева Екатерина">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Библиотечная сеть{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+{% set user = current_user() %}
+{% set up = '/admin' if user and user.role == 'main_admin' else '/librarian' %}
+<header>
+  <p class="site-name"><a href="/catalog">Библиотечная сеть</a></p>
+  <nav>
+    <a href="/catalog">Каталог</a>
+    {% if user is none %}
+      <a href="/login">Вход</a>
+      <a href="/register">Регистрация</a>
+    {% elif user.role == 'reader' %}
+      <a href="/my/loans">Мои выдачи</a>
+      <a href="/my/notifications">Мои уведомления</a>
+      <form method="post" action="/logout" class="logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Выход</button>
+      </form>
+    {% elif user.role == 'librarian' %}
+      <a href="/librarian/copies">Фонд</a>
+      <a href="/librarian/books">Карточки</a>
+      <a href="/librarian/readers">Читатели</a>
+      <a href="/librarian/loans">Выдачи</a>
+      <a href="/librarian/debts">Долги</a>
+      <a href="/librarian/requests">Заявки</a>
+      <a href="/librarian/transfers">Передачи</a>
+      <a href="/librarian/notifications">Уведомления</a>
+      <a href="/librarian/log">Журнал</a>
+      <form method="post" action="/logout" class="logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Выход</button>
+      </form>
+    {% else %}
+      <a href="/admin">Панель</a>
+      <a href="/admin/copies">Фонд</a>
+      <a href="/admin/books">Карточки</a>
+      <a href="/admin/requests">Заявки</a>
+      <a href="/admin/transfers">Передачи</a>
+      <a href="/admin/readers">Читатели</a>
+      <a href="/admin/staff">Сотрудники</a>
+      <a href="/admin/log">Журнал</a>
+      <form method="post" action="/logout" class="logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Выход</button>
+      </form>
+    {% endif %}
+  </nav>
+</header>
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <ul class="messages">
+        {% for category, text in messages %}
+          <li class="{{ category }}">{{ text }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>
