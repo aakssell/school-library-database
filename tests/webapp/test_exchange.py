@@ -51,6 +51,7 @@ TEXT_ON_HANDS = 'На руках у принимающей библиотеки'
 BUTTON_CONFIRM = 'Подтвердить возврат'
 TEXT_CONFIRM_NOTE = 'Возврат переданного экземпляра подтверждает библиотека-владелец.'
 TEXT_NO_INCOMING = 'Входящих передач нет'
+TEXT_TRANSFER_CLOSED = 'Передача уже закрыта'
 
 # Срок заявки «сегодня + 30 дней»; уведомления — запуск за 10.01.2027.
 UNTIL_DAYS = timedelta(days=30)
@@ -267,6 +268,23 @@ def run(ctx: dict) -> None:
     dblib.check('передачи: в журнале transfer_return от пользователя 103',
                 len(log_rows) == 1 and log_rows[0]['n'] == 1,
                 repr(log_rows))
+    # Повторное подтверждение закрытой передачи — сообщение, не 404.
+    response = client.post('/librarian/transfers/1/return',
+                           data={'csrf_token': token},
+                           follow_redirects=True)
+    rows = weblib.root_rows(SQL_TRANSFER_BY_ID, (1,))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        103, 'transfer_return', 'transfer', 1))
+    dblib.check('передачи: повторное подтверждение — 200 и «Передача уже '
+                'закрыта»',
+                response.status_code == 200
+                and _has_text(response, TEXT_TRANSFER_CLOSED),
+                f'код {response.status_code}')
+    dblib.check('передачи: повторное подтверждение не меняет данные и журнал',
+                len(rows) == 1 and rows[0]['returned_at'] == today
+                and rows[0]['returned_by_app_user_id'] == 103
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(rows))
     dblib.check('передачи: экземпляр 4 доступен библиотеке 1',
                 _issue_count(ctx, 103, 4) == 1,
                 'v_copy_for_issue для @lib = 1 пуст')

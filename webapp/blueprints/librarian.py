@@ -158,6 +158,7 @@ ORDER BY t.returned_at IS NULL DESC, t.date_until, t.id"""
 SQL_RETURN_TRANSFER = """UPDATE v_transfer_return
     SET returned_at = CURDATE(), returned_by_app_user_id = %s
     WHERE id = %s AND returned_at IS NULL"""
+SQL_TRANSFER_OUT_BY_ID = "SELECT id FROM v_transfer_out WHERE id = %s"
 SQL_NOTIFICATIONS = "SELECT * FROM v_notification ORDER BY is_read, created_on DESC, id DESC"
 SQL_LOG_OWN = "SELECT * FROM v_action_log_own ORDER BY performed_at DESC, id"
 
@@ -220,6 +221,7 @@ TEXT_DATE_IN_PAST = 'Срок пользования должен быть по�
 # Сообщения об успешных действиях с заявками и передачами.
 MSG_REQUEST_ADDED = 'Заявка подана'
 MSG_TRANSFER_RETURNED = 'Возврат передачи подтверждён'
+TEXT_TRANSFER_CLOSED = 'Передача уже закрыта'
 
 # Фильтры списка выдач: имя параметра — SQL-константа (без склейки WHERE);
 # запрос с reader_id имеет приоритет над фильтром.
@@ -322,6 +324,7 @@ def copy_status(copy_id: int) -> Response:
                 abort(404)
             flash(TEXT_ALREADY_PROCESSED, 'error')
             return redirect(url_for('librarian.copies'))
+        db.log_action(conn, current_user(), 'copy_status', 'copy', copy_id)
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -346,7 +349,7 @@ def copy_unarchive(copy_id: int) -> Response:
 
 def _set_copy_archived(copy_id: int, archived: int) -> Response:
     """Изменить признак архива своего экземпляра; чужой — 404,
-    повторное действие — сообщение без изменения данных."""
+    повторное действие — сообщение без изменения данных и журнала."""
     conn = get_db()
     try:
         affected = db.execute(conn, SQL_UPDATE_COPY_ARCHIVED,
@@ -358,6 +361,8 @@ def _set_copy_archived(copy_id: int, archived: int) -> Response:
                 abort(404)
             flash(TEXT_ALREADY_PROCESSED, 'error')
             return redirect(url_for('librarian.copies'))
+        action = 'copy_archive' if archived else 'copy_unarchive'
+        db.log_action(conn, current_user(), action, 'copy', copy_id)
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -597,11 +602,17 @@ def reader_detail(reader_id: int) -> str:
     reader = db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,))
     if reader is None:
         abort(404)
+    return _render_reader_detail(conn, reader)
+
+
+def _render_reader_detail(conn: MySQLConnection, reader: dict) -> str:
+    """Страница читателя по его строке; ФИО могут быть значениями,
+    введёнными в форму (повторный показ после ошибки)."""
     reader['status_label'] = READER_STATUS.get(reader['status'],
                                                reader['status'])
     active_loans: list[dict] = []
     returned_loans: list[dict] = []
-    for row in db.fetch_all(conn, SQL_READER_LOANS, (reader_id,)):
+    for row in db.fetch_all(conn, SQL_READER_LOANS, (reader['id'],)):
         row['status_text'] = loan_status(row['due_date'], row['return_date'])
         if row['return_date'] is None:
             active_loans.append(row)
@@ -614,8 +625,9 @@ def reader_detail(reader_id: int) -> str:
 
 @bp.route('/librarian/readers/<int:reader_id>/edit', methods=['POST'])
 @role_required('librarian')
-def reader_edit(reader_id: int) -> Response:
-    """Изменение фамилии, имени и отчества своего читателя."""
+def reader_edit(reader_id: int) -> Response | str:
+    """Изменение фамилии, имени и отчества своего читателя; при ошибке
+    форма показывается с введёнными значениями, а не из базы."""
     last_name = (request.form.get('last_name') or '').strip()
     first_name = (request.form.get('first_name') or '').strip()
     patronymic = (request.form.get('patronymic') or '').strip() or None
@@ -627,8 +639,15 @@ def reader_edit(reader_id: int) -> Response:
     if errors:
         for message in errors:
             flash(message, 'error')
-        return redirect(url_for('librarian.reader_detail',
-                                reader_id=reader_id))
+        conn = get_db()
+        reader = db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,))
+        if reader is None:
+            abort(404)
+        # Форма перерисовывается с введёнными значениями.
+        reader['last_name'] = last_name
+        reader['first_name'] = first_name
+        reader['patronymic'] = patronymic
+        return _render_reader_detail(conn, reader)
     conn = get_db()
     try:
         affected = db.execute(conn, SQL_UPDATE_READER, (
@@ -706,6 +725,8 @@ def reader_password(reader_id: int) -> Response:
             flash(TEXT_READER_NO_ACCOUNT, 'error')
             return redirect(url_for('librarian.reader_detail',
                                     reader_id=reader_id))
+        db.log_action(conn, current_user(), 'reader_password', 'reader',
+                      reader_id)
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -1002,16 +1023,22 @@ def transfers() -> str:
 @bp.route('/librarian/transfers/<int:transfer_id>/return', methods=['POST'])
 @role_required('librarian')
 def transfer_return(transfer_id: int) -> Response:
-    """Подтвердить возврат своего экземпляра; чужой или закрытый — 404."""
+    """Подтвердить возврат своего экземпляра; чужой идентификатор — 404,
+    повторное подтверждение — сообщение без изменения данных."""
     conn = get_db()
+    # Своя передача (открытая или закрытая) видна в v_transfer_out;
+    # чужого идентификатора в представлении нет.
+    if db.fetch_one(conn, SQL_TRANSFER_OUT_BY_ID, (transfer_id,)) is None:
+        abort(404)
     try:
         # UPDATE меняет строки только своего фонда (v_transfer_return), а
         # отбор returned_at IS NULL не даёт закрыть уже закрытую передачу:
-        # 0 строк — чужой экземпляр либо возврат уже подтверждён.
+        # 0 строк — возврат уже подтверждён.
         affected = db.execute(conn, SQL_RETURN_TRANSFER,
                               (current_user()['id'], transfer_id))
         if affected == 0:
-            abort(404)
+            flash(TEXT_TRANSFER_CLOSED, 'error')
+            return redirect(url_for('librarian.transfers'))
         db.log_action(conn, current_user(), 'transfer_return', 'transfer',
                       transfer_id)
         db.commit(conn)

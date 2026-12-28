@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import secrets
 from dataclasses import replace
 
@@ -80,6 +82,7 @@ def run(ctx: dict) -> None:
         _check_set_reader_password(root, s)
         _check_ensure_app_reader(root, s, ctx)
         _check_repair_roles(root, s)
+        _check_cli_db_error()
     finally:
         root.close()
 
@@ -262,6 +265,33 @@ def _check_ensure_app_reader(root, s, ctx: dict) -> None:
     dblib.drop_test_account(s.app_reader_user)
     restored = dblib.create_test_account(s.app_reader_user, ROLE_READER)
     ctx['settings'] = replace(s, app_reader_password=restored)
+
+
+def _check_cli_db_error() -> None:
+    """10. CLI staff.py: ошибка MySQL печатается сообщением, не трассировкой.
+
+    Подключение root подменяется на поднимающего ошибку соединения
+    mysql.connector.DatabaseError (как при остановленном сервере);
+    проверяется настоящий путь main → печать и код возврата."""
+    real_connection = _root.root_connection
+
+    def _unavailable():
+        """Имитация обрыва соединения с базой (порт недоступен)."""
+        raise mysql.connector.DatabaseError(
+            2003, "Can't connect to MySQL server on '127.0.0.1:3307'")
+
+    staff._root.root_connection = _unavailable
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            code = staff.main(['list'])
+    finally:
+        staff._root.root_connection = real_connection
+    text = stderr.getvalue()
+    dblib.check('cli: ошибка MySQL — код 1, «Ошибка:», без трассировки',
+                code == 1 and 'Ошибка:' in text
+                and 'Traceback' not in text,
+                f'код {code}, вывод: {text[:120]!r}')
 
 
 def _check_repair_roles(root, s) -> None:

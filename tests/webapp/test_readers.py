@@ -22,6 +22,9 @@ SQL_USER_BY_ID = "SELECT is_blocked FROM app_user WHERE id = %s"
 SQL_USER_BY_LOGIN = """SELECT id, role, reader_id, is_blocked
     FROM app_user WHERE login = %s"""
 SQL_COUNT_READERS = "SELECT COUNT(*) AS n FROM reader"
+SQL_LOG_READER_ACTION = """SELECT COUNT(*) AS n FROM action_log
+    WHERE app_user_id = 101 AND action = %s AND entity = 'reader'
+      AND entity_id = %s"""
 SQL_LOG_READER_ADD = """SELECT COUNT(*) AS n FROM action_log
     WHERE app_user_id = 101 AND action = 'reader_add' AND entity = 'reader'
       AND entity_id = %s"""
@@ -236,7 +239,22 @@ def run(ctx: dict) -> None:
     weblib.login(client, ctx, 't_librarian2')
     token = weblib.csrf_token(client)
 
-    # 9. Редактирование: отчество «Петрович» сохранено.
+    # 9. Редактирование: отчество «Петрович» сохранено. При ошибке форма
+    # показывает введённые значения, данные в базе не меняются.
+    response = client.post('/librarian/readers/2/edit', data={
+        'last_name': '', 'first_name': 'Введённое',
+        'patronymic': 'Введённович', 'csrf_token': token})
+    rows = weblib.root_rows(SQL_READER_BY_ID, (2,))
+    dblib.check('читатели: ошибка формы — 200 и введённые значения',
+                response.status_code == 200
+                and _has_text(response, 'Введённое')
+                and _has_text(response, 'Введённович')
+                and _has_text(response, 'Укажите фамилию'),
+                f'код {response.status_code}')
+    dblib.check('читатели: ошибка формы — данные читателя не изменились',
+                len(rows) == 1 and rows[0]['first_name'] == 'Пётр'
+                and rows[0]['patronymic'] is None,
+                repr(rows))
     response = client.post('/librarian/readers/2/edit', data={
         'last_name': 'Петров', 'first_name': 'Пётр',
         'patronymic': 'Петрович', 'csrf_token': token})
@@ -252,6 +270,11 @@ def run(ctx: dict) -> None:
     dblib.check('читатели: сброс пароля — перенаправление',
                 response.status_code == 302,
                 f'код {response.status_code}')
+    log_rows = weblib.root_rows(SQL_LOG_READER_ACTION,
+                                ('reader_password', 1))
+    dblib.check('читатели: в журнале reader_password от пользователя 101',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
     response = weblib.login(client, ctx, 't_reader1')
     dblib.check('читатели: вход со старым паролем отклонён',
                 response.status_code == 200

@@ -34,6 +34,9 @@ SQL_LOG_BOOK_ADD = """SELECT COUNT(*) AS n FROM action_log
 SQL_LOG_BOOK_ARCHIVE = """SELECT COUNT(*) AS n FROM action_log
     WHERE app_user_id = 101 AND action = 'book_archive' AND entity = 'book'
       AND entity_id = %s"""
+SQL_LOG_COPY_ACTION = """SELECT COUNT(*) AS n FROM action_log
+    WHERE app_user_id = 101 AND action = %s AND entity = 'copy'
+      AND entity_id = %s"""
 
 # Тексты страниц фонда и карточек, которые проверяет задача 7.
 TEXT_NO_AUTHOR = 'Без автора'
@@ -201,6 +204,10 @@ def run(ctx: dict) -> None:
                 response.status_code == 302
                 and len(rows) == 1 and rows[0]['status'] == 'lost',
                 f'код {response.status_code}, {rows!r}')
+    log_rows = weblib.root_rows(SQL_LOG_COPY_ACTION, ('copy_status', 2))
+    dblib.check('фонд: в журнале copy_status от пользователя 101',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
     response = client.post('/librarian/copies/2/status',
                            data={'status': 'available', 'csrf_token': token})
     rows = weblib.root_rows(SQL_COPY_BY_ID, (2,))
@@ -228,6 +235,10 @@ def run(ctx: dict) -> None:
                 response.status_code == 302
                 and len(rows) == 1 and rows[0]['is_archived'] == 1,
                 f'код {response.status_code}, {rows!r}')
+    log_rows = weblib.root_rows(SQL_LOG_COPY_ACTION, ('copy_archive', 2))
+    dblib.check('фонд: в журнале copy_archive от пользователя 101',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
     response = client.post('/librarian/copies/2/archive',
                            data={'csrf_token': token},
                            follow_redirects=True)
@@ -244,6 +255,10 @@ def run(ctx: dict) -> None:
                 response.status_code == 302
                 and len(rows) == 1 and rows[0]['is_archived'] == 0,
                 f'код {response.status_code}, {rows!r}')
+    log_rows = weblib.root_rows(SQL_LOG_COPY_ACTION, ('copy_unarchive', 2))
+    dblib.check('фонд: в журнале copy_unarchive от пользователя 101',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
 
     # 8. Чужой экземпляр (1 «ЦФ-1», выдан читательнице библиотеки 1):
     # 404, статус on_loan не меняется.

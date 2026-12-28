@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterator
@@ -20,6 +21,10 @@ import dblib
 if TYPE_CHECKING:
     from flask import Flask, FlaskClient
     from werkzeug.test import TestResponse
+
+# Пустой обработчик: занимает место печатающего, чтобы записи не уходили
+# в системный «последний рубеж» (lastResort печатает текст без префикса).
+QUIET_HANDLER = logging.NullHandler()
 
 # Тестовые строки app_user (id 101–108); пароли приложению — случайный
 # cfg['app_password'] на всех, пароли MySQL — случайные на каждую запись.
@@ -111,15 +116,18 @@ def make_app(cfg: dict) -> Flask:
 @contextmanager
 def quiet(app: Flask) -> Iterator[None]:
     """Приглушить печать ERROR-записи ожидаемой в проверке ошибки (чистый
-    вывод зелёного прогона): печатающий обработчик Flask снимается
-    и возвращается на место; записи журнала при этом создаются."""
+    вывод зелёного прогона): печатающий обработчик Flask заменяется
+    пустым и возвращается на место; записи журнала при этом создаются
+    и достаются обработчикам проверок."""
     logger = app.logger
     attached = default_handler in logger.handlers
     if attached:
         logger.removeHandler(default_handler)
+    logger.addHandler(QUIET_HANDLER)
     try:
         yield
     finally:
+        logger.removeHandler(QUIET_HANDLER)
         if attached:
             logger.addHandler(default_handler)
 

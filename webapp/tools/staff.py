@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import mysql.connector
 from mysql.connector import MySQLConnection
 from werkzeug.security import generate_password_hash
 
@@ -229,14 +230,16 @@ def main(argv: list[str] | None = None) -> int:
                                    'repair', 'list'}:
         print(USAGE)
         return 2
-    root = _root.root_connection()
     try:
-        _dispatch(root, args[0], args[1:])
-    except (ValueError, RuntimeError) as exc:
+        root = _root.root_connection()
+        try:
+            _dispatch(root, args[0], args[1:])
+        finally:
+            root.close()
+    # Обрыв соединения с базой — сообщение, а не трассировка.
+    except (mysql.connector.Error, ValueError, RuntimeError) as exc:
         print(f'Ошибка: {exc}', file=sys.stderr)
         return 1
-    finally:
-        root.close()
     return 0
 
 

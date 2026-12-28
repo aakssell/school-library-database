@@ -21,6 +21,7 @@ import webapp.db as db
 SQL_COPY_BY_INVENTORY = "SELECT * FROM copy WHERE inventory_number = %s"
 SQL_COPY_ID_BY_INVENTORY = "SELECT id FROM copy WHERE inventory_number = %s"
 SQL_COPY_STATUS = "SELECT status FROM copy WHERE id = %s"
+SQL_COPY_ARCHIVED = "SELECT is_archived FROM copy WHERE id = %s"
 SQL_BOOK_BY_ID = "SELECT title, is_archived FROM book WHERE id = %s"
 SQL_BOOK_BY_ISBN = "SELECT * FROM book WHERE isbn = %s"
 SQL_BOOK_AUTHOR = """SELECT a.last_name FROM book_author ba
@@ -204,6 +205,11 @@ def run(ctx: dict) -> None:
     dblib.check('админ: экземпляр 7 снова available',
                 len(rows) == 1 and rows[0]['status'] == 'available',
                 repr(rows))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'copy_status', 'copy', 7))
+    dblib.check('админ: в журнале copy_status от пользователя 102',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
 
     # 4бис. Повторная смена статуса — сообщение; несуществующий id — 404.
     response = client.post('/admin/copies/7/status', data={
@@ -220,6 +226,30 @@ def run(ctx: dict) -> None:
     dblib.check('админ: смена статуса несуществующего экземпляра — 404',
                 response.status_code == 404,
                 f'код {response.status_code}')
+
+    # 4тер. Архив и возврат экземпляра 2: записи в журнале.
+    response = client.post('/admin/copies/2/archive', data={
+        'csrf_token': token})
+    rows = weblib.root_rows(SQL_COPY_ARCHIVED, (2,))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'copy_archive', 'copy', 2))
+    dblib.check('админ: архив экземпляра 2 — is_archived = 1, в журнале '
+                'copy_archive',
+                response.status_code == 302
+                and len(rows) == 1 and rows[0]['is_archived'] == 1
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
+    response = client.post('/admin/copies/2/unarchive', data={
+        'csrf_token': token})
+    rows = weblib.root_rows(SQL_COPY_ARCHIVED, (2,))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'copy_unarchive', 'copy', 2))
+    dblib.check('админ: возврат экземпляра 2 — is_archived = 0, в журнале '
+                'copy_unarchive',
+                response.status_code == 302
+                and len(rows) == 1 and rows[0]['is_archived'] == 0
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
 
     # 4бис. Экземпляр не добавляется по архивной карточке.
     weblib.root_exec(SQL_ARCHIVE_BOOK6)
@@ -559,6 +589,31 @@ def run(ctx: dict) -> None:
     dblib.check('админ: читатель 3 снова активен',
                 len(rows) == 1 and rows[0]['status'] == 'active',
                 repr(rows))
+
+    # 17бис. Ошибка формы редактирования: введённые значения сохраняются,
+    # данные в базе не меняются; сброс пароля читателя — запись в журнале.
+    response = client.post('/admin/readers/2/edit', data={
+        'last_name': '', 'first_name': 'Введённое',
+        'patronymic': 'Введённович', 'csrf_token': token})
+    rows = weblib.root_rows(SQL_READER_BY_ID, (2,))
+    dblib.check('админ: ошибка формы — 200 и введённые значения',
+                response.status_code == 200
+                and _has_text(response, 'Введённое')
+                and _has_text(response, 'Введённович')
+                and _has_text(response, 'Укажите фамилию'),
+                f'код {response.status_code}')
+    dblib.check('админ: ошибка формы — данные читателя не изменились',
+                len(rows) == 1 and rows[0]['ticket_number'] == 'Б-2-2',
+                repr(rows))
+    response = client.post('/admin/readers/1/password', data={
+        'password': 'админ-сброс-пароля', 'csrf_token': token})
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'reader_password', 'reader', 1))
+    dblib.check('админ: сброс пароля читателя — перенаправление и запись '
+                'в журнале',
+                response.status_code == 302
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
 
     # 18. Сотрудники: список, блокировка входа, запрет на самого себя.
     response = client.get('/admin/staff')

@@ -352,26 +352,30 @@ def copy_status(copy_id: int) -> Response:
     status = request.form.get('status') or ''
     if status not in ('lost', 'available'):
         abort(404)
-    return _update_copy(copy_id, SQL_UPDATE_COPY_STATUS, (status, copy_id))
+    return _update_copy(copy_id, SQL_UPDATE_COPY_STATUS, (status, copy_id),
+                        'copy_status')
 
 
 @bp.route('/admin/copies/<int:copy_id>/archive', methods=['POST'])
 @role_required('main_admin')
 def copy_archive(copy_id: int) -> Response:
     """Экземпляр в архив: числится, но не выдаётся."""
-    return _update_copy(copy_id, SQL_UPDATE_COPY_ARCHIVED, (1, copy_id))
+    return _update_copy(copy_id, SQL_UPDATE_COPY_ARCHIVED, (1, copy_id),
+                        'copy_archive')
 
 
 @bp.route('/admin/copies/<int:copy_id>/unarchive', methods=['POST'])
 @role_required('main_admin')
 def copy_unarchive(copy_id: int) -> Response:
     """Возврат экземпляра из архива."""
-    return _update_copy(copy_id, SQL_UPDATE_COPY_ARCHIVED, (0, copy_id))
+    return _update_copy(copy_id, SQL_UPDATE_COPY_ARCHIVED, (0, copy_id),
+                        'copy_unarchive')
 
 
-def _update_copy(copy_id: int, sql: str, params: tuple) -> Response:
+def _update_copy(copy_id: int, sql: str, params: tuple,
+                 action: str) -> Response:
     """Изменить экземпляр любой библиотеки; несуществующий id — 404,
-    повторное действие — сообщение без изменения данных."""
+    повторное действие — сообщение без изменения данных и журнала."""
     conn = get_db()
     copy_row = db.fetch_one(conn, SQL_COPY_BY_ID, (copy_id,))
     if copy_row is None:
@@ -379,7 +383,9 @@ def _update_copy(copy_id: int, sql: str, params: tuple) -> Response:
     try:
         # UPDATE возвращает ИЗМЕНЁННЫЕ строки: 0 — значение уже таково.
         affected = db.execute(conn, sql, params)
-        if affected == 0:
+        if affected:
+            db.log_action(conn, current_user(), action, 'copy', copy_id)
+        else:
             flash(TEXT_ALREADY_PROCESSED, 'error')
         db.commit(conn)
     except mysql.connector.Error as exc:
@@ -646,11 +652,17 @@ def reader_detail(reader_id: int) -> str:
     reader = db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,))
     if reader is None:
         abort(404)
+    return _render_reader_detail(conn, reader)
+
+
+def _render_reader_detail(conn: MySQLConnection, reader: dict) -> str:
+    """Страница читателя по его строке; ФИО могут быть значениями,
+    введёнными в форму (повторный показ после ошибки)."""
     reader['status_label'] = READER_STATUS.get(reader['status'],
                                                reader['status'])
     active_loans: list[dict] = []
     returned_loans: list[dict] = []
-    for row in db.fetch_all(conn, SQL_READER_LOANS, (reader_id,)):
+    for row in db.fetch_all(conn, SQL_READER_LOANS, (reader['id'],)):
         row['status_text'] = loan_status(row['due_date'], row['return_date'])
         if row['return_date'] is None:
             active_loans.append(row)
@@ -663,8 +675,9 @@ def reader_detail(reader_id: int) -> str:
 
 @bp.route('/admin/readers/<int:reader_id>/edit', methods=['POST'])
 @role_required('main_admin')
-def reader_edit(reader_id: int) -> Response:
-    """Изменение фамилии, имени и отчества читателя любой библиотеки."""
+def reader_edit(reader_id: int) -> Response | str:
+    """Изменение фамилии, имени и отчества читателя любой библиотеки;
+    при ошибке форма показывается с введёнными значениями, а не из базы."""
     last_name = (request.form.get('last_name') or '').strip()
     first_name = (request.form.get('first_name') or '').strip()
     patronymic = (request.form.get('patronymic') or '').strip() or None
@@ -676,7 +689,15 @@ def reader_edit(reader_id: int) -> Response:
     if errors:
         for message in errors:
             flash(message, 'error')
-        return redirect(url_for('admin.reader_detail', reader_id=reader_id))
+        conn = get_db()
+        reader = db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,))
+        if reader is None:
+            abort(404)
+        # Форма перерисовывается с введёнными значениями.
+        reader['last_name'] = last_name
+        reader['first_name'] = first_name
+        reader['patronymic'] = patronymic
+        return _render_reader_detail(conn, reader)
     conn = get_db()
     try:
         affected = db.execute(conn, SQL_UPDATE_READER, (
@@ -757,6 +778,8 @@ def reader_password(reader_id: int) -> Response:
             flash(TEXT_READER_NO_ACCOUNT, 'error')
             return redirect(url_for('admin.reader_detail',
                                     reader_id=reader_id))
+        db.log_action(conn, current_user(), 'reader_password', 'reader',
+                      reader_id)
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
