@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+<!--
+  Форма карточки книги (новая или изменение): название, ISBN,
+  авторы по одному в строке «Фамилия Имя Отчество».
+-->
+{% block title %}{% if book %}Изменение карточки{% else %}Новая карточка{% endif %}{% endblock %}
+{% block content %}
+<h2>{% if book %}Изменение карточки{% else %}Новая карточка{% endif %}</h2>
+
+<form method="post" action="{% if book %}{{ up }}/books/{{ book.id }}/edit{% else %}{{ up }}/books/new{% endif %}"
+      class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Название
+    <input type="text" name="title" maxlength="255"
+           value="{{ values.title }}" required>
+  </label>
+  <label>ISBN (13 цифр)
+    <input type="text" name="isbn" maxlength="20"
+           value="{{ values.isbn }}" required>
+  </label>
+  <label>Авторы — по одному в строке «Фамилия Имя Отчество»
+    (отчество можно опустить)
+    <textarea name="authors" rows="4" cols="40">{{ values.authors }}</textarea>
+  </label>
+  <button type="submit">{% if book %}Сохранить{% else %}Создать карточку{% endif %}</button>
+</form>
+
+<p class="actions"><a href="{{ up }}/books">К списку карточек</a></p>
+{% endblock %}

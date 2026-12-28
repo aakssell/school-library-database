@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+<!--
+  Добавление экземпляра: сначала поиск карточки по ISBN в общем каталоге;
+  найденная карточка — форма с инвентарным номером, ненайденная —
+  ссылка на создание карточки с этим ISBN.
+-->
+{% block title %}Добавление экземпляра{% endblock %}
+{% block content %}
+<h2>Добавление экземпляра</h2>
+
+<form method="get" action="{{ up }}/copies/add" class="form">
+  <label>ISBN
+    <input type="text" name="isbn" maxlength="20" value="{{ isbn }}">
+  </label>
+  <button type="submit">Найти карточку</button>
+</form>
+
+{% if book %}
+<form method="post" action="{{ up }}/copies/add" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="book_id" value="{{ book.id }}">
+  <p>Карточка: <strong>{{ book.title }}</strong> (ISBN {{ book.isbn }})</p>
+  <label>Инвентарный номер
+    <input type="text" name="inventory_number" maxlength="40" required>
+  </label>
+  <button type="submit">Добавить экземпляр</button>
+</form>
+{% elif isbn %}
+<p><a href="{{ up }}/books/new?isbn={{ isbn }}">Создать карточку с этим ISBN</a></p>
+{% endif %}
+{% endblock %}

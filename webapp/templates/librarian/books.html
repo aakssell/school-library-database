@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+<!--
+  Карточки книг: раздел своей библиотеки с действиями (изменение, архив,
+  удаление) и раздел всего каталога сети (только чтение).
+-->
+{% block title %}Карточки книг{% endblock %}
+{% block content %}
+<h2>Карточки книг</h2>
+
+<form method="get" action="{{ up }}/books" class="form">
+  <label>Название или автор
+    <input type="text" name="q" maxlength="100" value="{{ q }}">
+  </label>
+  <button type="submit">Найти</button>
+</form>
+
+<h3>Карточки нашей библиотеки</h3>
+{% if own %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>ISBN</th>
+    <th>Авторы</th>
+    <th>Действия</th>
+  </tr>
+  {% for book in own %}
+  <tr>
+    <td>{{ book.title }}{% if book.is_archived %}
+      <span class="muted">(в архиве)</span>{% endif %}</td>
+    <td>{{ book.isbn }}</td>
+    <td>{% if book.authors %}{{ book.authors|join(', ') }}{% else %}—{% endif %}</td>
+    <td class="actions">
+      <a href="{{ up }}/books/{{ book.id }}/edit">Изменить</a>
+      {% if book.is_archived %}
+      <form method="post" action="{{ up }}/books/{{ book.id }}/unarchive">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Вернуть из архива</button>
+      </form>
+      {% else %}
+      <form method="post" action="{{ up }}/books/{{ book.id }}/archive">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">В архив</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ up }}/books/{{ book.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Удалить</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Своих карточек нет</p>
+{% endif %}
+
+<p class="actions"><a href="{{ up }}/books/new">Новая карточка</a></p>
+
+<h3>Все библиотеки</h3>
+{% if all_books %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>ISBN</th>
+    <th>Авторы</th>
+  </tr>
+  {% for book in all_books %}
+  <tr>
+    <td>{{ book.title }}</td>
+    <td>{{ book.isbn }}</td>
+    <td>{% if book.authors %}{{ book.authors|join(', ') }}{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Ничего не найдено</p>
+{% endif %}
+{% endblock %}
