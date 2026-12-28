@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+<!-- Общий каталог: поиск по названию, автору и ISBN, книги сгруппированы
+     по авторам, для каждой книги — библиотеки со свободными экземплярами. -->
+{% block title %}Общий каталог{% endblock %}
+{% block content %}
+<h2>Общий каталог</h2>
+
+<form method="get" action="{{ url_for('public.catalog') }}" class="form">
+  <label>Название или автор
+    <input type="text" name="q" maxlength="100" value="{{ q }}">
+  </label>
+  <label>ISBN
+    <input type="text" name="isbn" maxlength="20" value="{{ isbn }}">
+  </label>
+  <button type="submit">Найти</button>
+</form>
+
+{% if groups %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>ISBN</th>
+    <th>Свободные экземпляры</th>
+  </tr>
+  {% for author in groups %}
+  <tr>
+    <th colspan="3">{{ author.title }}</th>
+  </tr>
+  {% for book in author.books %}
+  <tr>
+    <td>{{ book.title }}</td>
+    <td>{{ book.isbn }}</td>
+    <td>
+      {% if book.free %}
+      <ul>
+        {% for library in book.free %}
+        <li>{{ library.library_name }} ({{ library.free_count }})</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <span class="muted">Нет свободных экземпляров</span>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  {% endfor %}
+</table>
+{% elif nothing_found %}
+<p>Ничего не найдено</p>
+{% endif %}
+{% endblock %}

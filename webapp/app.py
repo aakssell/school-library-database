@@ -9,6 +9,7 @@ from collections.abc import Callable
 from flask import Flask, g, render_template
 
 from webapp.auth import bp as auth_bp, current_user, load_user
+from webapp.blueprints.public import bp as public_bp
 from webapp.security import init_csrf
 from webapp.settings import Settings, load_settings
 
@@ -38,6 +39,7 @@ def create_app(settings: Settings | None = None,
     # Проверка CSRF выполняется первой: до загрузки пользователя и базы.
     init_csrf(app)
     app.register_blueprint(auth_bp)
+    app.register_blueprint(public_bp)
     app.before_request(load_user)
     app.jinja_env.globals['current_user'] = current_user
 
