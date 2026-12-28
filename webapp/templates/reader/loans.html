@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+<!-- Мои выдачи: книги читателя со сроками возврата и состоянием;
+     ждущему проверки читателю показывается предупреждение о билете. -->
+{% block title %}Мои выдачи{% endblock %}
+{% block content %}
+<h2>Мои выдачи</h2>
+
+{% set user = current_user() %}
+{% if user and user.reader_status == 'pending' %}
+<p class="muted">Билет ожидает проверки</p>
+{% endif %}
+
+{% if loans %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Дата выдачи</th>
+    <th>Срок возврата</th>
+    <th>Статус</th>
+  </tr>
+  {% for loan in loans %}
+  <tr>
+    <td>{{ loan.book_title }}</td>
+    <td>{{ loan.inventory_number }}</td>
+    <td>{{ loan.loan_date|rus_date }}</td>
+    <td>{{ loan.due_date|rus_date }}</td>
+    <td>{{ loan.status }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>У вас пока нет выдач</p>
+{% endif %}
+{% endblock %}

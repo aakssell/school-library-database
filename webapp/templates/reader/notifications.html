@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+<!-- Мои уведомления о сроках возврата: непрочитанные первыми,
+     непрочитанное можно отметить прочитанным одной кнопкой. -->
+{% block title %}Мои уведомления{% endblock %}
+{% block content %}
+<h2>Мои уведомления</h2>
+
+{% if notifications %}
+<table>
+  <tr>
+    <th>Дата</th>
+    <th>Сообщение</th>
+    <th>Состояние</th>
+  </tr>
+  {% for notification in notifications %}
+  <tr>
+    <td>{{ notification.created_on|rus_date }}</td>
+    <td>{{ notification.message }}</td>
+    <td>
+      {% if notification.is_read %}
+      <span class="muted">Прочитано</span>
+      {% else %}
+      <form method="post"
+            action="{{ url_for('reader.mark_read', notification_id=notification.id) }}"
+            class="actions">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Отметить прочитанной</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Уведомлений нет</p>
+{% endif %}
+{% endblock %}

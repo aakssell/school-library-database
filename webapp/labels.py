@@ -1,6 +1,8 @@
 # Автор: Кошелева Екатерина
 """Русские названия статусов и типов для страниц приложения."""
 
+from datetime import date
+
 # Статус читательского билета (reader.status).
 READER_STATUS = {
     'pending': 'Ожидает проверки',
@@ -35,3 +37,13 @@ ROLE_NAMES = {
     'librarian': 'Библиотекарь',
     'main_admin': 'Главный администратор',
 }
+
+
+# Статус выдачи в базе не хранится — считается по датам.
+def loan_status(due_date: date, return_date: date | None) -> str:
+    """Статус выдачи: «Возвращена ДД.ММ.ГГГГ», «Просрочена» или «На руки»."""
+    if return_date is not None:
+        return 'Возвращена ' + return_date.strftime('%d.%m.%Y')
+    if due_date < date.today():
+        return 'Просрочена'
+    return 'На руки'
