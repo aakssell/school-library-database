@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+<!--
+  Журнал действий всех сотрудников сети: кто, когда и что делал;
+  отбор по сотруднику задаётся адресом (?user_id=), ссылка «Показать
+  всех» снимает отбор.
+-->
+{% block title %}Журнал действий{% endblock %}
+{% block content %}
+<h2>Журнал действий</h2>
+
+{% if user_id %}
+<p class="actions"><a href="{{ up }}/log">Показать всех</a></p>
+{% endif %}
+
+{% if entries %}
+<table>
+  <tr>
+    <th>Сотрудник</th>
+    <th>Действие</th>
+    <th>Объект</th>
+    <th>Когда</th>
+  </tr>
+  {% for entry in entries %}
+  <tr>
+    <td>{{ entry.login }}</td>
+    <td>{{ entry.action }}</td>
+    <td>{% if entry.entity_id is none %}{{ entry.entity }}{% else %}{{ entry.entity }} № {{ entry.entity_id }}{% endif %}</td>
+    <td>{{ entry.performed_at|rus_date }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Записей нет</p>
+{% endif %}
+{% endblock %}

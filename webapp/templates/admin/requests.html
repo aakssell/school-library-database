@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+<!--
+  Заявки библиотек сети на литературу: библиотека, книга, количество,
+  срок, статус; фильтр «на рассмотрении» / «все»; строка ведёт на
+  страницу заявки с выделением экземпляров.
+-->
+{% block title %}Заявки{% endblock %}
+{% block content %}
+<h2>Заявки на литературу</h2>
+
+<p class="actions">
+  <a href="{{ up }}/requests?filter=pending">На рассмотрении</a>
+  <a href="{{ up }}/requests?filter=all">Все</a>
+</p>
+
+{% if requests %}
+<table>
+  <tr>
+    <th>Библиотека</th>
+    <th>Название</th>
+    <th>Количество</th>
+    <th>Срок пользования</th>
+    <th>Статус</th>
+    <th>Подана</th>
+  </tr>
+  {% for req in requests %}
+  <tr>
+    <td><a href="{{ up }}/requests/{{ req.id }}">{{ req.library_name }}</a></td>
+    <td>{{ req.book_title }}</td>
+    <td>{{ req.quantity }}</td>
+    <td>{{ req.date_until|rus_date }}</td>
+    <td>{{ req.status_label }}</td>
+    <td>{{ req.created_at|rus_date }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Заявок нет</p>
+{% endif %}
+{% endblock %}

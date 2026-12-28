@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 <!--
   Форма карточки книги (новая или изменение): название, ISBN,
-  авторы по одному в строке «Фамилия Имя Отчество».
+  авторы по одному в строке «Фамилия Имя Отчество». Для главного
+  администратора новая карточка спрашивает библиотеку-владельца
+  (libraries и library_id передаёт только его обработчик).
 -->
 {% block title %}{% if book %}Изменение карточки{% else %}Новая карточка{% endif %}{% endblock %}
 {% block content %}
@@ -10,6 +12,15 @@
 <form method="post" action="{% if book %}{{ up }}/books/{{ book.id }}/edit{% else %}{{ up }}/books/new{% endif %}"
       class="form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if libraries and not book %}
+  <label>Библиотека-владелец
+    <select name="library_id">
+      {% for library in libraries %}
+      <option value="{{ library.id }}"{% if library.id == library_id %} selected{% endif %}>{{ library.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <label>Название
     <input type="text" name="title" maxlength="255"
            value="{{ values.title }}" required>

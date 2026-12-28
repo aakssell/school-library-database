@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 <!--
   Карточки книг: раздел своей библиотеки с действиями (изменение, архив,
-  удаление) и раздел всего каталога сети (только чтение).
+  удаление) и раздел всего каталога сети (только чтение). Для главного
+  администратора раздел задаётся выбором библиотеки (libraries, library_id
+  и library_name передаёт только его обработчик).
 -->
 {% block title %}Карточки книг{% endblock %}
 {% block content %}
@@ -11,10 +13,24 @@
   <label>Название или автор
     <input type="text" name="q" maxlength="100" value="{{ q }}">
   </label>
+  {% if libraries %}
+  <label>Библиотека
+    <select name="library_id">
+      <option value="">Не выбрана</option>
+      {% for library in libraries %}
+      <option value="{{ library.id }}"{% if library.id == library_id %} selected{% endif %}>{{ library.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <button type="submit">Найти</button>
 </form>
 
+{% if libraries %}
+<h3>{% if library_name %}Карточки библиотеки «{{ library_name }}»{% else %}Библиотека не выбрана{% endif %}</h3>
+{% else %}
 <h3>Карточки нашей библиотеки</h3>
+{% endif %}
 {% if own %}
 <table>
   <tr>
@@ -51,10 +67,10 @@
   {% endfor %}
 </table>
 {% else %}
-<p>Своих карточек нет</p>
+<p>{% if libraries %}Карточек нет или библиотека не выбрана{% else %}Своих карточек нет{% endif %}</p>
 {% endif %}
 
-<p class="actions"><a href="{{ up }}/books/new">Новая карточка</a></p>
+<p class="actions"><a href="{{ up }}/books/new{% if library_id %}?library_id={{ library_id }}{% endif %}">Новая карточка</a></p>
 
 <h3>Все библиотеки</h3>
 {% if all_books %}

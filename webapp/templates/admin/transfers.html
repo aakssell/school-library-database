@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+<!--
+  Передачи литературы всех библиотек: книга, экземпляр, кто передал,
+  кому передано, даты, состояние и подтверждение возврата открытых
+  передач (его даёт библиотека-владелец или главный администратор).
+-->
+{% block title %}Передачи{% endblock %}
+{% block content %}
+<h2>Передачи литературы</h2>
+
+{% if transfers %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Кто передал</th>
+    <th>Передано библиотеке</th>
+    <th>Дата передачи</th>
+    <th>Пользуются до</th>
+    <th>Состояние</th>
+    <th>Действия</th>
+  </tr>
+  {% for transfer in transfers %}
+  <tr>
+    <td>{{ transfer.book_title }}</td>
+    <td>{{ transfer.inventory_number }}</td>
+    <td>{{ transfer.owner_library_name }}</td>
+    <td>{{ transfer.to_library_name }}</td>
+    <td>{{ transfer.date_from|rus_date }}</td>
+    <td>{{ transfer.date_until|rus_date }}</td>
+    <td>{% if transfer.returned_at is none %}На руках у принимающей библиотеки{% else %}Возвращена {{ transfer.returned_at|rus_date }}{% endif %}</td>
+    <td class="actions">
+      {% if transfer.returned_at is none %}
+      <form method="post" action="{{ up }}/transfers/{{ transfer.id }}/return">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Подтвердить возврат</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="muted">Возврат переданного экземпляра подтверждает библиотека-владелец
+  или главный администратор.</p>
+{% else %}
+<p>Передач нет</p>
+{% endif %}
+{% endblock %}

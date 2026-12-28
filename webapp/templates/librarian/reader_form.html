@@ -2,7 +2,9 @@
 <!--
   Форма нового читателя: ФИО обязательны; логин, пароль и подтверждение —
   по желанию (для входа читателя); флаг «сразу активировать» присваивает
-  билет немедленно.
+  билет немедленно. Для главного администратора появляется выбор
+  библиотеки, к которой относится читатель (libraries и library_id
+  передаёт только его обработчик).
 -->
 {% block title %}Новый читатель{% endblock %}
 {% block content %}
@@ -10,6 +12,15 @@
 
 <form method="post" action="{{ up }}/readers/add" class="form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if libraries %}
+  <label>Библиотека
+    <select name="library_id">
+      {% for library in libraries %}
+      <option value="{{ library.id }}"{% if library.id == library_id %} selected{% endif %}>{{ library.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <label>Фамилия
     <input type="text" name="last_name" maxlength="100"
            value="{{ values.last_name }}" required>

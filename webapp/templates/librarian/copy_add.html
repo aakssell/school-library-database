@@ -2,13 +2,23 @@
 <!--
   Добавление экземпляра: сначала поиск карточки по ISBN в общем каталоге;
   найденная карточка — форма с инвентарным номером, ненайденная —
-  ссылка на создание карточки с этим ISBN.
+  ссылка на создание карточки с этим ISBN. Для главного администратора
+  рядом с ISBN появляется выбор библиотеки, куда попадёт экземпляр.
 -->
 {% block title %}Добавление экземпляра{% endblock %}
 {% block content %}
 <h2>Добавление экземпляра</h2>
 
 <form method="get" action="{{ up }}/copies/add" class="form">
+  {% if libraries %}
+  <label>Библиотека
+    <select name="library_id">
+      {% for library in libraries %}
+      <option value="{{ library.id }}"{% if library.id == library_id %} selected{% endif %}>{{ library.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <label>ISBN
     <input type="text" name="isbn" maxlength="20" value="{{ isbn }}">
   </label>
@@ -19,6 +29,7 @@
 <form method="post" action="{{ up }}/copies/add" class="form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="book_id" value="{{ book.id }}">
+  {% if library_id %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endif %}
   <p>Карточка: <strong>{{ book.title }}</strong> (ISBN {{ book.isbn }})</p>
   <label>Инвентарный номер
     <input type="text" name="inventory_number" maxlength="40" required>

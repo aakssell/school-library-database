@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+<!--
+  Страница заявки: кто просит, книга, количество, срок; для заявки на
+  рассмотрении — таблица свободных экземпляров с флажками (центральный
+  фонд первым и с подписью) и кнопки «Одобрить и выделить выделенные»
+  и «Отклонить».
+-->
+{% block title %}Заявка{% endblock %}
+{% block content %}
+<h2>Заявка № {{ req.id }}</h2>
+
+<table>
+  <tr>
+    <th>Библиотека</th>
+    <td>{{ req.library_name }}</td>
+  </tr>
+  <tr>
+    <th>Книга</th>
+    <td>{{ req.book_title }}</td>
+  </tr>
+  <tr>
+    <th>Количество</th>
+    <td>{{ req.quantity }}</td>
+  </tr>
+  <tr>
+    <th>Срок пользования</th>
+    <td>{{ req.date_until|rus_date }}</td>
+  </tr>
+  <tr>
+    <th>Статус</th>
+    <td>{{ req.status_label }}</td>
+  </tr>
+</table>
+
+{% if req.status == 'pending' %}
+{% if free_copies %}
+<form method="post" action="{{ up }}/requests/{{ req.id }}/allocate">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <table>
+    <tr>
+      <th></th>
+      <th>Инвентарный номер</th>
+      <th>Библиотека</th>
+    </tr>
+    {% for copy in free_copies %}
+    <tr>
+      <td><input type="checkbox" name="copy_ids" value="{{ copy.id }}"></td>
+      <td>{{ copy.inventory_number }}</td>
+      <td>{{ copy.library_name }}{% if copy.is_central %} — выделяется первым{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <button type="submit">Одобрить и выделить выделенные</button>
+</form>
+{% else %}
+<p>Свободных экземпляров этой книги нет — заявку можно отклонить.</p>
+{% endif %}
+<form method="post" action="{{ up }}/requests/{{ req.id }}/reject" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit">Отклонить</button>
+</form>
+{% endif %}
+
+<p class="actions"><a href="{{ up }}/requests">К списку заявок</a></p>
+{% endblock %}

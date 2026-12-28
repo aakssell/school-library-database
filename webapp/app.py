@@ -9,6 +9,7 @@ from collections.abc import Callable
 from flask import Flask, g, render_template
 
 from webapp.auth import bp as auth_bp, current_user, load_user
+from webapp.blueprints.admin import bp as admin_bp
 from webapp.blueprints.librarian import bp as librarian_bp
 from webapp.blueprints.public import bp as public_bp
 from webapp.blueprints.reader import bp as reader_bp
@@ -44,6 +45,7 @@ def create_app(settings: Settings | None = None,
     app.register_blueprint(public_bp)
     app.register_blueprint(reader_bp)
     app.register_blueprint(librarian_bp)
+    app.register_blueprint(admin_bp)
     app.before_request(load_user)
     app.jinja_env.globals['current_user'] = current_user
 

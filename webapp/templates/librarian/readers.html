@@ -2,6 +2,8 @@
 <!--
   Читатели библиотеки: список с фильтром по статусу билета; у каждого —
   ФИО (ссылка на страницу читателя), билет, статус, логин и действия.
+  Для главного администратора появляется выбор библиотеки и столбец
+  «Библиотека» (libraries и library_id передаёт только его обработчик).
 -->
 {% block title %}Читатели{% endblock %}
 {% block content %}
@@ -16,15 +18,26 @@
       {% endfor %}
     </select>
   </label>
+  {% if libraries %}
+  <label>Библиотека
+    <select name="library_id">
+      <option value="">Все библиотеки</option>
+      {% for library in libraries %}
+      <option value="{{ library.id }}"{% if library.id == library_id %} selected{% endif %}>{{ library.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <button type="submit">Показать</button>
 </form>
 
-<p class="actions"><a href="{{ up }}/readers/add">Добавить читателя</a></p>
+<p class="actions"><a href="{{ up }}/readers/add{% if library_id %}?library_id={{ library_id }}{% endif %}">Добавить читателя</a></p>
 
 {% if readers %}
 <table>
   <tr>
     <th>ФИО</th>
+    {% if libraries %}<th>Библиотека</th>{% endif %}
     <th>Билет</th>
     <th>Статус</th>
     <th>Логин</th>
@@ -35,6 +48,7 @@
     <td><a href="{{ up }}/readers/{{ reader.id }}">{{ reader.last_name }}
       {{ reader.first_name }}{% if reader.patronymic %}
       {{ reader.patronymic }}{% endif %}</a></td>
+    {% if libraries %}<td>{{ reader.library_name }}</td>{% endif %}
     <td>{{ reader.ticket_number or '—' }}</td>
     <td>{{ reader.status_label }}</td>
     <td>{{ reader.login or '—' }}</td>

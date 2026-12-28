@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+<!--
+  Сводка библиотечной сети для главного администратора: библиотеки,
+  карточки, экземпляры, открытые и просроченные выдачи, открытые передачи,
+  заявки на рассмотрении.
+-->
+{% block title %}Панель администратора{% endblock %}
+{% block content %}
+<h2>Сводка сети</h2>
+
+{% if summary %}
+<table>
+  <tr>
+    <th>Библиотеки</th>
+    <td>{{ summary.libraries }}</td>
+  </tr>
+  <tr>
+    <th>Карточки книг</th>
+    <td>{{ summary.books }}</td>
+  </tr>
+  <tr>
+    <th>Экземпляры</th>
+    <td>{{ summary.copies }}</td>
+  </tr>
+  <tr>
+    <th>Открытые выдачи</th>
+    <td>{{ summary.loans_open }}</td>
+  </tr>
+  <tr>
+    <th>Просроченные выдачи</th>
+    <td>{{ summary.loans_overdue }}</td>
+  </tr>
+  <tr>
+    <th>Открытые передачи</th>
+    <td>{{ summary.transfers_open }}</td>
+  </tr>
+  <tr>
+    <th>Заявки на рассмотрении</th>
+    <td>{{ summary.requests_pending }}</td>
+  </tr>
+</table>
+{% else %}
+<p>Данные недоступны</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+<!--
+  Сотрудники сети: логин (ведёт в журнал действий этого сотрудника),
+  роль, библиотека, состояние входа и блокировка. Полная блокировка
+  (вместе с учётной записью MySQL) выполняется командой staff.py block.
+-->
+{% block title %}Сотрудники{% endblock %}
+{% block content %}
+<h2>Сотрудники</h2>
+
+{% if staff %}
+<table>
+  <tr>
+    <th>Логин</th>
+    <th>Роль</th>
+    <th>Библиотека</th>
+    <th>Вход</th>
+    <th>Действия</th>
+  </tr>
+  {% for person in staff %}
+  <tr>
+    <td><a href="{{ up }}/log?user_id={{ person.id }}">{{ person.login }}</a></td>
+    <td>{{ person.role_label }}</td>
+    <td>{{ person.library_name or '—' }}</td>
+    <td>{% if person.is_blocked %}Заблокирован{% else %}Разрешён{% endif %}</td>
+    <td class="actions">
+      {% if person.id != current_user().id %}
+      {% if person.is_blocked %}
+      <form method="post" action="{{ up }}/staff/{{ person.id }}/unblock">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Разблокировать</button>
+      </form>
+      {% else %}
+      <form method="post" action="{{ up }}/staff/{{ person.id }}/block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Заблокировать</button>
+      </form>
+      {% endif %}
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Сотрудников нет</p>
+{% endif %}
+
+<p class="muted">Блокировка здесь закрывает только вход в приложение. Полная
+  блокировка — вместе с учётной записью базы данных — выполняется командой
+  «staff.py block».</p>
+{% endblock %}
