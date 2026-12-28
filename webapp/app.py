@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from flask import Flask, g, render_template
+from flask import Flask, current_app, g, render_template
 
 from webapp.auth import bp as auth_bp, current_user, load_user
 from webapp.blueprints.admin import bp as admin_bp
@@ -25,6 +25,11 @@ _ERROR_PAGES = {
     404: ('Страница не найдена',
           'Такой страницы не существует.'),
 }
+
+# Текст страницы неперехваченного исключения (500).
+_ERROR_500_TITLE = 'Внутренняя ошибка сервера'
+_ERROR_500_TEXT = ('Произошла непредвиденная ошибка. '
+                   'Пожалуйста, попробуйте позже.')
 
 
 def create_app(settings: Settings | None = None,
@@ -59,6 +64,7 @@ def create_app(settings: Settings | None = None,
 
     for code, (title, text) in _ERROR_PAGES.items():
         app.register_error_handler(code, _error_page(code, title, text))
+    app.register_error_handler(500, _internal_error_page)
 
     app.jinja_env.filters['rus_date'] = rus_date
     return app
@@ -74,6 +80,14 @@ def _error_page(
         return render_template('error.html', title=title, text=text), code
 
     return handler
+
+
+def _internal_error_page(_error: BaseException) -> tuple[str, int]:
+    """Страница неперехваченного исключения: русский текст, код 500,
+    трассировка — в журнал приложения."""
+    current_app.logger.exception('внутренняя ошибка сервера')
+    return render_template('error.html', title=_ERROR_500_TITLE,
+                           text=_ERROR_500_TEXT), 500
 
 
 def rus_date(value) -> str:

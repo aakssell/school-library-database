@@ -37,6 +37,10 @@ _HOME_BY_ROLE = {
 # Логин 3–50 знаков: буквы (латиница и кириллица), цифры, _, -, .
 _LOGIN_RE = re.compile(r'[A-Za-zА-Яа-яЁё0-9_.-]{3,50}')
 
+# Предельные длины логина и пароля (совпадают с maxlength форм).
+MAX_LOGIN = 50
+MAX_PASSWORD = 128
+
 # Сообщения об ошибках входа.
 _LOGIN_FAIL_TEXT = 'Неверный логин или пароль'
 _USER_BLOCKED_TEXT = 'Учётная запись заблокирована'
@@ -44,6 +48,8 @@ _READER_BLOCKED_TEXT = 'Читательский билет заблокиров
 _READER_REJECTED_TEXT = 'Читательский билет отклонён'
 _DB_UNAVAILABLE_TEXT = ('Учётная запись базы данных недоступна. '
                         'Обратитесь к администратору')
+_LOGIN_TOO_LONG_TEXT = 'Логин — не более 50 знаков'
+_PASSWORD_TOO_LONG_TEXT = 'Пароль — не более 128 знаков'
 
 
 def current_user() -> dict | None:
@@ -54,6 +60,9 @@ def current_user() -> dict | None:
 def load_user() -> None:
     """Загрузить пользователя из сессии до запроса (общий before_request)."""
     g.user = None
+    # Статика не требует ни пользователя, ни обращения к базе.
+    if request.path.startswith('/static/'):
+        return
     uid = session.get('uid')
     if uid is None:
         return
@@ -125,6 +134,9 @@ def login() -> Response | str:
             session.clear()
             session['uid'] = g.user['id']
             return redirect(_HOME_BY_ROLE[g.user['role']])
+        # Неудачная попытка завершает прежний вход: старая сессия
+        # не должна жить дальше (у неё уже нет доверия).
+        session.clear()
         flash(error, 'error')
     return render_template('auth/login.html', form=request.form)
 
@@ -162,7 +174,7 @@ def _login_error() -> str | None:
     user = None
     if login_name and password:
         user = db.fetch_one(_shared(), SQL_USER_BY_LOGIN, (login_name,))
-    if user is None or not check_password_hash(user['password_hash'], password):
+    if user is None or not _password_matches(user, password):
         return _LOGIN_FAIL_TEXT
     if user['is_blocked']:
         return _USER_BLOCKED_TEXT
@@ -195,14 +207,27 @@ def validate_credentials(form) -> list[str]:
     login_name = (form.get('login') or '').strip()
     password = form.get('password') or ''
     password_confirm = form.get('password_confirm') or ''
-    if _LOGIN_RE.fullmatch(login_name) is None:
+    # Предельные длины проверяются и на сервере: maxlength формы —
+    # только подсказка браузера, его можно обойти.
+    if len(login_name) > MAX_LOGIN:
+        errors.append(_LOGIN_TOO_LONG_TEXT)
+    elif _LOGIN_RE.fullmatch(login_name) is None:
         errors.append('Логин — от 3 до 50 знаков: буквы, цифры, '
                       'точка, дефис, подчёркивание')
+    if len(password) > MAX_PASSWORD:
+        errors.append(_PASSWORD_TOO_LONG_TEXT)
     if len(password) < 8:
         errors.append('Пароль — не менее 8 знаков')
     if password != password_confirm:
         errors.append('Пароли не совпадают')
     return errors
+
+
+def _password_matches(user: dict, password: str) -> bool:
+    """Пароль совпадает с хэшем; длиннее предела — без расчёта scrypt."""
+    if len(password) > MAX_PASSWORD:
+        return False
+    return check_password_hash(user['password_hash'], password)
 
 
 def validate_registration(form) -> list[str]:

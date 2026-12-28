@@ -50,6 +50,8 @@ SQL_COUNT_COPY_FOR_ISSUE = "SELECT COUNT(*) AS n FROM v_copy_for_issue WHERE id 
 
 # Тексты страниц администратора, которые проверяет задача 11.
 STATUS_PENDING = 'На рассмотрении'
+STATUS_APPROVED = 'Одобрена'
+STATUS_RETURNED = 'Возвращена'
 TEXT_LIB1 = 'Школьная библиотека № 1'
 TEXT_CARD_NOT_FOUND = 'Карточка не найдена'
 TEXT_CENTRAL = 'Центральный фонд'
@@ -62,6 +64,9 @@ TEXT_BOOK_HAS_COPIES = ('У карточки есть экземпляры. '
                         'Её можно архивировать, но не удалять')
 TEXT_SELF_BLOCK = 'Нельзя заблокировать собственный вход'
 TEXT_LOGIN_BLOCKED = 'Учётная запись заблокирована'
+TEXT_ALREADY_PROCESSED = 'Уже обработано'
+TEXT_ALREADY_BLOCKED = 'Уже заблокирован'
+TEXT_ALREADY_UNBLOCKED = 'Уже разблокирован'
 
 # Названия всех семи карточек тестовых данных и новые значения проверок.
 SEVEN_TITLES = ('Евгений Онегин', 'Ревизор', 'Отцы и дети', 'Война и мир',
@@ -200,6 +205,22 @@ def run(ctx: dict) -> None:
                 len(rows) == 1 and rows[0]['status'] == 'available',
                 repr(rows))
 
+    # 4бис. Повторная смена статуса — сообщение; несуществующий id — 404.
+    response = client.post('/admin/copies/7/status', data={
+        'status': 'available', 'csrf_token': token}, follow_redirects=True)
+    rows = weblib.root_rows(SQL_COPY_STATUS, (7,))
+    dblib.check('админ: повторная смена статуса — 200 и сообщение, '
+                'статус тот же',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_PROCESSED)
+                and len(rows) == 1 and rows[0]['status'] == 'available',
+                f'код {response.status_code}, {rows!r}')
+    response = client.post('/admin/copies/999/status', data={
+        'status': 'lost', 'csrf_token': token})
+    dblib.check('админ: смена статуса несуществующего экземпляра — 404',
+                response.status_code == 404,
+                f'код {response.status_code}')
+
     # 4бис. Экземпляр не добавляется по архивной карточке.
     weblib.root_exec(SQL_ARCHIVE_BOOK6)
     rows = weblib.root_rows(SQL_COUNT_COPIES)
@@ -252,8 +273,11 @@ def run(ctx: dict) -> None:
                 repr(rows))
 
     # 7. Удаление карточки с экземплярами; архив и возврат карточки.
-    response = client.post('/admin/books/4/delete', data={'csrf_token': token},
-                           follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post('/admin/books/4/delete',
+                               data={'csrf_token': token},
+                               follow_redirects=True)
     dblib.check('админ: удаление карточки 4 с экземплярами — сообщение '
                 'об экземплярах',
                 response.status_code == 200
@@ -271,6 +295,18 @@ def run(ctx: dict) -> None:
     dblib.check('админ: карточка 6 в архиве',
                 len(rows) == 1 and rows[0]['is_archived'] == 1,
                 repr(rows))
+    response = client.post('/admin/books/6/archive', data={
+        'csrf_token': token}, follow_redirects=True)
+    rows = weblib.root_rows(SQL_BOOK_BY_ID, (6,))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'book_archive', 'book', 6))
+    dblib.check('админ: повторная архивация — сообщение, в журнале одна '
+                'запись',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_PROCESSED)
+                and len(rows) == 1 and rows[0]['is_archived'] == 1
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
     response = client.post('/admin/books/6/unarchive', data={
         'csrf_token': token})
     dblib.check('админ: карточка 6 из архива — перенаправление',
@@ -280,6 +316,11 @@ def run(ctx: dict) -> None:
     dblib.check('админ: карточка 6 вернулась из архива',
                 len(rows) == 1 and rows[0]['is_archived'] == 0,
                 repr(rows))
+    response = client.post('/admin/books/999/archive', data={
+        'csrf_token': token})
+    dblib.check('админ: архивация несуществующей карточки — 404',
+                response.status_code == 404,
+                f'код {response.status_code}')
 
     # 8. Новая карточка для библиотеки 3 с автором.
     response = client.post('/admin/books/new', data={
@@ -383,6 +424,11 @@ def run(ctx: dict) -> None:
     dblib.check('админ: в журнале request_approve от пользователя 102',
                 len(log_rows) == 1 and log_rows[0]['n'] == 1,
                 repr(log_rows))
+    response = client.get(f'/admin/requests/{request_a}')
+    dblib.check('админ: страница заявки А — статус «Одобрена»',
+                response.status_code == 200
+                and _has_text(response, STATUS_APPROVED),
+                f'код {response.status_code}')
     dblib.check('админ: экземпляр 10 больше не доступен библиотеке 1',
                 _issue_count(ctx, 103, 10) == 0,
                 'v_copy_for_issue для @lib = 1 не пуст')
@@ -405,8 +451,10 @@ def run(ctx: dict) -> None:
                 repr((rows, transfers)))
 
     # 14. Выбран экземпляр на руках — отказ триггера, полный откат.
-    response = client.post(f'/admin/requests/{request_b}/allocate', data={
-        'copy_ids': ['1'], 'csrf_token': token}, follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post(f'/admin/requests/{request_b}/allocate', data={
+            'copy_ids': ['1'], 'csrf_token': token}, follow_redirects=True)
     dblib.check('админ: «Экземпляр нельзя передать по этой заявке»',
                 response.status_code == 200
                 and _has_text(response, TEXT_NOT_TRANSFERABLE),
@@ -468,6 +516,12 @@ def run(ctx: dict) -> None:
     dblib.check('админ: повторный возврат — «Передача уже закрыта»',
                 response.status_code == 200
                 and _has_text(response, TEXT_TRANSFER_CLOSED),
+                f'код {response.status_code}')
+    response = client.get('/admin/requests/1')
+    dblib.check('админ: страница заявки 1 после возврата — статус '
+                '«Возвращена»',
+                response.status_code == 200
+                and _has_text(response, STATUS_RETURNED),
                 f'код {response.status_code}')
 
     # 17. Читатели всех библиотек; билет по библиотеке читателя.
@@ -538,15 +592,43 @@ def run(ctx: dict) -> None:
                 response.status_code == 200
                 and _has_text(response, TEXT_LOGIN_BLOCKED),
                 f'код {response.status_code}')
+    # Повторная блокировка — сообщение без записи в журнал (задача 12).
+    # Неудачный вход t_librarian3 очистил сессию: вход администратора снова.
+    weblib.login(client, ctx, 't_admin')
+    token = weblib.csrf_token(client)
+    response = client.post('/admin/staff/104/block', data={
+        'csrf_token': token}, follow_redirects=True)
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'staff_block', 'app_user', 104))
+    dblib.check('админ: повторная блокировка — 200 и «Уже заблокирован»',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_BLOCKED),
+                f'код {response.status_code}')
+    dblib.check('админ: повторная блокировка — в журнале одна запись',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
     response = client.post('/admin/staff/104/unblock', data={
         'csrf_token': token})
     dblib.check('админ: разблокировка сотрудника 104 — перенаправление',
-                response.status_code == 302,
+                response.status_code == 302
+                and _location(response).endswith('/admin/staff'),
                 f'код {response.status_code}, адрес {_location(response)}')
     rows = weblib.root_rows(SQL_STAFF_BY_ID, (104,))
     dblib.check('админ: сотрудник 104 разблокирован',
                 len(rows) == 1 and rows[0]['is_blocked'] == 0,
                 repr(rows))
+    # Повторная разблокировка — сообщение без записи в журнал (задача 12).
+    response = client.post('/admin/staff/104/unblock', data={
+        'csrf_token': token}, follow_redirects=True)
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'staff_unblock', 'app_user', 104))
+    dblib.check('админ: повторная разблокировка — 200 и «Уже разблокирован»',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_UNBLOCKED),
+                f'код {response.status_code}')
+    dblib.check('админ: повторная разблокировка — в журнале одна запись',
+                len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                repr(log_rows))
     response = weblib.login(client, ctx, 't_librarian3')
     dblib.check('админ: вход t_librarian3 проходит',
                 response.status_code == 302,

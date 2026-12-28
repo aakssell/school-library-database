@@ -247,3 +247,32 @@ def run(ctx: dict) -> None:
         dblib.check('активация: неудачное подключение закрыто', count == 0,
                     f'открыто подключений staff_101: {count}')
         del exc
+
+    # 13. Статика не обращается к базе (задача 12): даже вошедшему
+    # пользователю файл отдаётся без загрузки учётной записи из базы.
+    static_app = weblib.make_app(ctx)
+    static_client = weblib.client(static_app)
+    weblib.login(static_client, ctx, 't_reader1')
+    opened = {'n': 0}
+    real_shared = db.shared_connection
+
+    def _counting(settings):
+        opened['n'] += 1
+        return real_shared(settings)
+
+    db.shared_connection = _counting
+    try:
+        response = static_client.get('/static/style.css')
+    finally:
+        db.shared_connection = real_shared
+    dblib.check('статика: GET /static/style.css — код 200',
+                response.status_code == 200,
+                f'код {response.status_code}')
+    dblib.check('статика: за запрос не открыто подключений к базе',
+                opened['n'] == 0, f'открыто подключений: {opened["n"]}')
+    shared_left = weblib.root_rows(
+        SQL_PROCESSLIST_STAFF, (weblib.SHARED_LOGIN,))[0]['n']
+    staff_left = weblib.root_rows(SQL_PROCESSLIST_STAFF, ('staff_101',))[0]['n']
+    dblib.check('статика: в processlist нет подключений приложения',
+                shared_left == 0 and staff_left == 0,
+                f'общих: {shared_left}, сотрудника: {staff_left}')

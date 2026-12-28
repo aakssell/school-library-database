@@ -26,6 +26,7 @@ TEXT_PENDING = 'Билет ожидает проверки'
 TEXT_NO_LOANS = 'У вас пока нет выдач'
 TEXT_NO_NOTIFICATIONS = 'Уведомлений нет'
 TEXT_READ = 'Прочитано'
+TEXT_ALREADY_READ = 'Уведомление уже прочитано'
 
 # Сообщения уведомлений: читателя 1 (выдачи 1 и 2) и читателя 4 (3 и 5).
 MSG_REVISOR = 'Срок возврата книги «Ревизор» — 15.01.2027, через 5 дней'
@@ -185,6 +186,18 @@ def run(ctx: dict) -> None:
                 response.status_code == 200
                 and _has_text(response, TEXT_READ),
                 f'код {response.status_code}')
+
+    # 6бис. Повторная отметка — сообщение, а не 404 (задача 12).
+    response = client.post(f'/my/notifications/{notification_id}/read',
+                           data={'csrf_token': token},
+                           follow_redirects=True)
+    dblib.check('кабинет: повторная отметка — 200 и сообщение',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_READ),
+                f'код {response.status_code}')
+    dblib.check('кабинет: повторная отметка не меняет is_read',
+                _notification_is_read(1) == 1,
+                f'is_read = {_notification_is_read(1)!r}')
 
     # 7. Чужое уведомление (выдача 3, читатель 4): 404, не прочитано.
     foreign_id = _notification_id(3)

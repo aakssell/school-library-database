@@ -12,6 +12,7 @@ from werkzeug.test import TestResponse
 
 import dblib
 import weblib
+from webapp.labels import plural_days
 
 # SQL-константы проверок: состояние базы читается от root, страницы
 # приложения проверяются через клиентов t_librarian2/1/3 (библиотеки 2/1/3).
@@ -78,6 +79,13 @@ def run(ctx: dict) -> None:
     app = weblib.make_app(ctx)
     client = weblib.client(app)
     today = date.today()
+
+    # 0. Формы слова «день» после числа дней (задача 12).
+    forms = [plural_days(n) for n in (1, 2, 5, 11, 21)]
+    dblib.check('долги: формы слова для 1, 2, 5, 11, 21 — день, дня, '
+                'дней, дней, день',
+                forms == ['день', 'дня', 'дней', 'дней', 'день'],
+                repr(forms))
 
     # 1. Список выдач библиотеки 2: выдачи Иванова, чужих читателей нет.
     weblib.login(client, ctx, 't_librarian2')

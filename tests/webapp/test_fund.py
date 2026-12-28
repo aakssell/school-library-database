@@ -31,6 +31,9 @@ SQL_LOG_COPY_ADD = """SELECT COUNT(*) AS n FROM action_log
 SQL_LOG_BOOK_ADD = """SELECT COUNT(*) AS n FROM action_log
     WHERE app_user_id = 101 AND action = 'book_add' AND entity = 'book'
       AND entity_id = %s"""
+SQL_LOG_BOOK_ARCHIVE = """SELECT COUNT(*) AS n FROM action_log
+    WHERE app_user_id = 101 AND action = 'book_archive' AND entity = 'book'
+      AND entity_id = %s"""
 
 # Тексты страниц фонда и карточек, которые проверяет задача 7.
 TEXT_NO_AUTHOR = 'Без автора'
@@ -43,6 +46,10 @@ TEXT_BOOK_HAS_COPIES = ('У карточки есть экземпляры. '
                         'Её можно архивировать, но не удалять')
 TEXT_OWN_SECTION = 'Карточки нашей библиотеки'
 TEXT_ALL_SECTION = 'Все библиотеки'
+TEXT_ALREADY_PROCESSED = 'Уже обработано'
+TEXT_TRANSFERRED = 'Передана'
+TEXT_TO_LIB2 = 'Школьная библиотека № 2'
+TRANSFER_UNTIL = '01.02.2027'
 
 # Названия всех семи карточек тестовых данных.
 SEVEN_TITLES = ('Евгений Онегин', 'Ревизор', 'Отцы и дети', 'Война и мир',
@@ -61,6 +68,15 @@ def _has_text(response: TestResponse, text: str) -> bool:
 def _pos(response: TestResponse, text: str) -> int:
     """Позиция первого вхождения текста в ответ (-1 — текста нет)."""
     return response.data.find(text.encode('utf-8'))
+
+
+def _row(response: TestResponse, text: str) -> bytes | None:
+    """Строка таблицы с текстом text (или None, если её нет)."""
+    marker = text.encode('utf-8')
+    for chunk in response.data.split(b'</tr>'):
+        if marker in chunk:
+            return chunk
+    return None
 
 
 def run(ctx: dict) -> None:
@@ -105,6 +121,22 @@ def run(ctx: dict) -> None:
                 < _pos(response, 'Пушкин'),
                 'порядок авторов неверен')
 
+    # 2бис. Переданный экземпляр 4 в фонде владельца (задача 12):
+    # пометка «Передана» и принимающая библиотека с датой.
+    weblib.login(client, ctx, 't_librarian1')
+    response = client.get('/librarian/copies')
+    row_cf2 = _row(response, 'ЦФ-2')
+    dblib.check('фонд: у t_librarian1 экземпляр 4 «ЦФ-2» — «Передана» '
+                'библиотеке № 2 до 01.02.2027',
+                response.status_code == 200
+                and row_cf2 is not None
+                and TEXT_TRANSFERRED.encode('utf-8') in row_cf2
+                and TEXT_TO_LIB2.encode('utf-8') in row_cf2
+                and TRANSFER_UNTIL.encode('utf-8') in row_cf2,
+                f'код {response.status_code}')
+    weblib.login(client, ctx, 't_librarian2')
+    token = weblib.csrf_token(client)
+
     # 3. Добавление экземпляра по ISBN карточки 1.
     response = client.get('/librarian/copies/add?isbn=9785170000001')
     dblib.check('фонд: поиск по ISBN показал карточку «Евгений Онегин»',
@@ -130,9 +162,11 @@ def run(ctx: dict) -> None:
                 repr(log_rows))
 
     # 4. Повторный инвентарный номер: ошибка, число экземпляров то же.
-    response = client.post('/librarian/copies/add', data={
-        'book_id': '1', 'inventory_number': 'Ш1-9', 'csrf_token': token},
-        follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post('/librarian/copies/add', data={
+            'book_id': '1', 'inventory_number': 'Ш1-9',
+            'csrf_token': token}, follow_redirects=True)
     dblib.check('фонд: повторный номер — «Запись с таким значением уже '
                 'существует»',
                 response.status_code == 200
@@ -175,12 +209,32 @@ def run(ctx: dict) -> None:
                 and len(rows) == 1 and rows[0]['status'] == 'available',
                 f'код {response.status_code}, {rows!r}')
 
+    # 6бис. Повторная смена статуса — «Уже обработано», а не 404 (задача 12).
+    response = client.post('/librarian/copies/2/status',
+                           data={'status': 'available', 'csrf_token': token},
+                           follow_redirects=True)
+    rows = weblib.root_rows(SQL_COPY_BY_ID, (2,))
+    dblib.check('фонд: повторная смена статуса — 200 и сообщение',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_PROCESSED)
+                and len(rows) == 1 and rows[0]['status'] == 'available',
+                f'код {response.status_code}, {rows!r}')
+
     # 7. Архив экземпляра и возврат.
     response = client.post('/librarian/copies/2/archive',
                            data={'csrf_token': token})
     rows = weblib.root_rows(SQL_COPY_BY_ID, (2,))
     dblib.check('фонд: архив экземпляра — is_archived = 1',
                 response.status_code == 302
+                and len(rows) == 1 and rows[0]['is_archived'] == 1,
+                f'код {response.status_code}, {rows!r}')
+    response = client.post('/librarian/copies/2/archive',
+                           data={'csrf_token': token},
+                           follow_redirects=True)
+    rows = weblib.root_rows(SQL_COPY_BY_ID, (2,))
+    dblib.check('фонд: повторная архивация экземпляра — 200 и сообщение',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_PROCESSED)
                 and len(rows) == 1 and rows[0]['is_archived'] == 1,
                 f'код {response.status_code}, {rows!r}')
     response = client.post('/librarian/copies/2/unarchive',
@@ -200,6 +254,11 @@ def run(ctx: dict) -> None:
                 response.status_code == 404
                 and len(rows) == 1 and rows[0]['status'] == 'on_loan',
                 f'код {response.status_code}, {rows!r}')
+    response = client.post('/librarian/copies/1/archive',
+                           data={'csrf_token': token})
+    dblib.check('фонд: архивация чужого экземпляра — 404',
+                response.status_code == 404,
+                f'код {response.status_code}')
 
     # 9. Карточки: свои и весь каталог.
     response = client.get('/librarian/books')
@@ -223,6 +282,21 @@ def run(ctx: dict) -> None:
                 all(title.encode('utf-8') in all_part
                     for title in SEVEN_TITLES),
                 'не все названия найдены')
+
+    # 9бис. Фильтр q: совпадения по названию и по автору (задача 12).
+    response = client.get('/librarian/books?q=Онегин')
+    dblib.check('карточки: q=Онегин — только «Евгений Онегин»',
+                response.status_code == 200
+                and _has_text(response, 'Евгений Онегин')
+                and not _has_text(response, 'Ревизор')
+                and not _has_text(response, 'Война и мир'),
+                f'код {response.status_code}')
+    response = client.get('/librarian/books?q=Гоголь')
+    dblib.check('карточки: q=Гоголь — «Ревизор» по автору',
+                response.status_code == 200
+                and _has_text(response, 'Ревизор')
+                and not _has_text(response, 'Евгений Онегин'),
+                f'код {response.status_code}')
 
     # 10. Новая карточка с двумя авторами.
     response = client.post('/librarian/books/new', data={
@@ -250,10 +324,12 @@ def run(ctx: dict) -> None:
                 repr(log_rows))
 
     # 11. Повторный ISBN и неверная длина.
-    response = client.post('/librarian/books/new', data={
-        'title': 'Демон', 'isbn': '9785170000009',
-        'authors': 'Лермонтов Михаил Юрьевич', 'csrf_token': token},
-        follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post('/librarian/books/new', data={
+            'title': 'Демон', 'isbn': '9785170000009',
+            'authors': 'Лермонтов Михаил Юрьевич', 'csrf_token': token},
+            follow_redirects=True)
     dblib.check('карточки: повторный ISBN — «Карточка с таким ISBN уже '
                 'существует»',
                 response.status_code == 200
@@ -322,6 +398,18 @@ def run(ctx: dict) -> None:
     dblib.check('карточки: архивной карточки нет в каталоге',
                 not _has_text(response, TITLE_RENAMED),
                 'карточка показывается в каталоге')
+    response = client.post('/librarian/books/2/archive',
+                           data={'csrf_token': token},
+                           follow_redirects=True)
+    rows = weblib.root_rows(SQL_BOOK_BY_ID, (2,))
+    log_rows = weblib.root_rows(SQL_LOG_BOOK_ARCHIVE, (2,))
+    dblib.check('карточки: повторная архивация — сообщение, в журнале одна '
+                'запись',
+                response.status_code == 200
+                and _has_text(response, TEXT_ALREADY_PROCESSED)
+                and len(rows) == 1 and rows[0]['is_archived'] == 1
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
     response = client.post('/librarian/books/2/unarchive',
                            data={'csrf_token': token})
     rows = weblib.root_rows(SQL_BOOK_BY_ID, (2,))
@@ -341,8 +429,11 @@ def run(ctx: dict) -> None:
     dblib.check('карточки: карточка «Мцыри» без экземпляров удаляется',
                 response.status_code == 302 and len(rows) == 0,
                 f'код {response.status_code}, {rows!r}')
-    response = client.post('/librarian/books/2/delete',
-                           data={'csrf_token': token}, follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post('/librarian/books/2/delete',
+                               data={'csrf_token': token},
+                               follow_redirects=True)
     rows = weblib.root_rows(SQL_BOOK_BY_ID, (2,))
     dblib.check('карточки: карточка 2 с экземплярами не удалилась',
                 len(rows) == 1, repr(rows))

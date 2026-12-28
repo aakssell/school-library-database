@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import secrets
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Iterator
 
 import mysql.connector
 from cryptography.fernet import Fernet
+from flask.logging import default_handler
 from mysql.connector import MySQLConnection
 from werkzeug.security import generate_password_hash
 
@@ -104,6 +106,22 @@ def make_app(cfg: dict) -> Flask:
     from webapp.app import create_app
 
     return create_app(settings=cfg['settings'], testing=True)
+
+
+@contextmanager
+def quiet(app: Flask) -> Iterator[None]:
+    """Приглушить печать ERROR-записи ожидаемой в проверке ошибки (чистый
+    вывод зелёного прогона): печатающий обработчик Flask снимается
+    и возвращается на место; записи журнала при этом создаются."""
+    logger = app.logger
+    attached = default_handler in logger.handlers
+    if attached:
+        logger.removeHandler(default_handler)
+    try:
+        yield
+    finally:
+        if attached:
+            logger.addHandler(default_handler)
 
 
 def client(app: Flask) -> FlaskClient:

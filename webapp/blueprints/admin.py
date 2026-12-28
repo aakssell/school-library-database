@@ -20,11 +20,11 @@ from webapp.blueprints.librarian import (
     MSG_BOOK_CREATED, MSG_BOOK_DELETED, MSG_BOOK_EDITED, MSG_COPY_ADDED,
     MSG_READER_ADDED, MSG_READER_APPROVED, MSG_READER_BLOCKED,
     MSG_READER_EDITED, MSG_READER_PASSWORD, MSG_READER_REJECTED,
-    MSG_READER_UNBLOCKED, TEXT_BOOK_HAS_COPIES, TEXT_CARD_NOT_FOUND,
-    TEXT_DUP_ISBN, TEXT_FIRST_NAME_REQUIRED, TEXT_INVENTORY_REQUIRED,
-    TEXT_ISBN_INVALID, TEXT_LAST_NAME_REQUIRED, TEXT_PASSWORD_SHORT,
-    TEXT_READER_ALREADY, TEXT_READER_NO_ACCOUNT, _authors_by_book,
-    _book_form, _digits, _found_books, _fund_tree)
+    MSG_READER_UNBLOCKED, TEXT_ALREADY_PROCESSED, TEXT_BOOK_HAS_COPIES,
+    TEXT_CARD_NOT_FOUND, TEXT_DUP_ISBN, TEXT_FIRST_NAME_REQUIRED,
+    TEXT_INVENTORY_REQUIRED, TEXT_ISBN_INVALID, TEXT_LAST_NAME_REQUIRED,
+    TEXT_PASSWORD_SHORT, TEXT_READER_ALREADY, TEXT_READER_NO_ACCOUNT,
+    _authors_by_book, _book_form, _digits, _found_books, _fund_tree)
 
 bp = Blueprint('admin', __name__)
 
@@ -166,7 +166,10 @@ WHERE r.status = 'pending'
 ORDER BY r.created_at DESC, r.id DESC"""
 SQL_REQUEST_BY_ID = """SELECT r.id, r.requester_library_id, l.name AS library_name,
        r.book_id, b.title AS book_title, r.quantity, r.date_until, r.status,
-       r.created_at
+       r.created_at,
+       (SELECT COUNT(*) FROM transfer t WHERE t.request_id = r.id) AS transfer_count,
+       (SELECT COUNT(*) FROM transfer t
+        WHERE t.request_id = r.id AND t.returned_at IS NOT NULL) AS returned_count
 FROM request r
 JOIN library l ON l.id = r.requester_library_id
 JOIN book b ON b.id = r.book_id
@@ -238,6 +241,8 @@ TEXT_TOO_MANY_COPIES = 'Выбрано больше экземпляров, че
 TEXT_CENTRAL_FIRST = 'Сначала выделяются экземпляры центрального фонда'
 TEXT_TRANSFER_CLOSED = 'Передача уже закрыта'
 TEXT_SELF_BLOCK = 'Нельзя заблокировать собственный вход'
+TEXT_ALREADY_BLOCKED = 'Уже заблокирован'
+TEXT_ALREADY_UNBLOCKED = 'Уже разблокирован'
 
 # Сообщения об успешных действиях администратора.
 MSG_REQUEST_APPROVED = 'Заявка одобрена, экземпляры переданы'
@@ -365,14 +370,17 @@ def copy_unarchive(copy_id: int) -> Response:
 
 
 def _update_copy(copy_id: int, sql: str, params: tuple) -> Response:
-    """Изменить экземпляр любой библиотеки; несуществующий id — 404."""
+    """Изменить экземпляр любой библиотеки; несуществующий id — 404,
+    повторное действие — сообщение без изменения данных."""
     conn = get_db()
     copy_row = db.fetch_one(conn, SQL_COPY_BY_ID, (copy_id,))
     if copy_row is None:
         abort(404)
     try:
         # UPDATE возвращает ИЗМЕНЁННЫЕ строки: 0 — значение уже таково.
-        db.execute(conn, sql, params)
+        affected = db.execute(conn, sql, params)
+        if affected == 0:
+            flash(TEXT_ALREADY_PROCESSED, 'error')
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -511,7 +519,8 @@ def book_unarchive(book_id: int) -> Response:
 
 
 def _set_book_archived(book_id: int, archived: int) -> Response:
-    """Изменить признак архива карточки; несуществующий id — 404."""
+    """Изменить признак архива карточки; несуществующий id — 404,
+    повторное действие — сообщение без изменения данных и журнала."""
     conn = get_db()
     book = db.fetch_one(conn, SQL_BOOK_BY_ID, (book_id,))
     if book is None:
@@ -523,6 +532,8 @@ def _set_book_archived(book_id: int, archived: int) -> Response:
         if affected:
             action = 'book_archive' if archived else 'book_unarchive'
             db.log_action(conn, current_user(), action, 'book', book_id)
+        else:
+            flash(TEXT_ALREADY_PROCESSED, 'error')
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -804,12 +815,14 @@ def requests() -> str:
 @bp.route('/admin/requests/<int:request_id>')
 @role_required('main_admin')
 def request_detail(request_id: int) -> str:
-    """Страница заявки: кто просит, книга, количество, срок; свободные
-    экземпляры с флажками (центральный фонд первым)."""
+    """Страница заявки: кто просит, книга, количество, срок, статус
+    (считается по передачам); свободные экземпляры с флажками
+    (центральный фонд первым)."""
     conn = get_db()
     req = db.fetch_one(conn, SQL_REQUEST_BY_ID, (request_id,))
     if req is None:
         abort(404)
+    req['status_label'] = request_status(req)
     free_copies: list[dict] = []
     if req['status'] == 'pending':
         free_copies = db.fetch_all(conn, SQL_FREE_COPIES, (req['book_id'],))
@@ -973,7 +986,8 @@ def staff_unblock(user_id: int) -> Response:
 
 
 def _set_staff_blocked(user_id: int, blocked: int) -> Response:
-    """Изменить блокировку входа сотрудника; несуществующий id — 404."""
+    """Изменить блокировку входа сотрудника; несуществующий id — 404,
+    повторное действие — сообщение без изменения данных и журнала."""
     if blocked and user_id == current_user()['id']:
         flash(TEXT_SELF_BLOCK, 'error')
         return redirect(url_for('admin.staff'))
@@ -985,6 +999,11 @@ def _set_staff_blocked(user_id: int, blocked: int) -> Response:
         if affected == 0 and db.fetch_one(conn, SQL_STAFF_BY_ID,
                                           (user_id,)) is None:
             abort(404)
+        if affected == 0:
+            already = TEXT_ALREADY_BLOCKED if blocked \
+                else TEXT_ALREADY_UNBLOCKED
+            flash(already, 'error')
+            return redirect(url_for('admin.staff'))
         action = 'staff_block' if blocked else 'staff_unblock'
         db.log_action(conn, current_user(), action, 'app_user', user_id)
         db.commit(conn)

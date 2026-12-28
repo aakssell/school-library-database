@@ -56,3 +56,16 @@ def request_status(row: dict) -> str:
             and row['returned_count'] == row['transfer_count']):
         return 'Возвращена'
     return REQUEST_STATUS.get(row['status'], row['status'])
+
+
+# Форма слова «день» после числа дней: 1, 21, 31… — «день»;
+# 2–4, 22–24… — «дня»; 5–20, 25–30… — «дней».
+def plural_days(n: int) -> str:
+    """Форма слова после числа дней: «день», «дня» или «дней»."""
+    if n % 100 in (11, 12, 13, 14):
+        return 'дней'
+    if n % 10 == 1:
+        return 'день'
+    if 2 <= n % 10 <= 4:
+        return 'дня'
+    return 'дней'

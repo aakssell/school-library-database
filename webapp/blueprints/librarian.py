@@ -17,7 +17,7 @@ from webapp import db
 from webapp.auth import (current_user, get_db, role_required,
                          validate_credentials)
 from webapp.labels import (COPY_STATUS, NOTIFICATION_TYPE, READER_STATUS,
-                           loan_status, request_status)
+                           loan_status, plural_days, request_status)
 
 bp = Blueprint('librarian', __name__)
 
@@ -35,6 +35,7 @@ SQL_BOOK_BY_ISBN = "SELECT * FROM v_book_all WHERE isbn = %s"
 SQL_BOOK_BY_ID = "SELECT * FROM v_book_all WHERE id = %s"
 SQL_INSERT_COPY = """INSERT INTO v_copy_own (book_id, owner_library_id, inventory_number)
     VALUES (%s, cur_lib(), %s)"""
+SQL_COPY_OWN_BY_ID = "SELECT id FROM v_copy_own_info WHERE id = %s"
 SQL_UPDATE_COPY_STATUS = "UPDATE v_copy_own SET status = %s WHERE id = %s"
 SQL_UPDATE_COPY_ARCHIVED = "UPDATE v_copy_own SET is_archived = %s WHERE id = %s"
 
@@ -174,6 +175,7 @@ TEXT_TITLE_REQUIRED = 'Укажите название'
 TEXT_INVENTORY_REQUIRED = 'Укажите инвентарный номер'
 TEXT_AUTHORS_FORMAT = ('Каждый автор — строка «Фамилия Имя Отчество» '
                        '(отчество можно опустить)')
+TEXT_ALREADY_PROCESSED = 'Уже обработано'
 
 # Сообщения об успешных действиях.
 MSG_COPY_ADDED = 'Экземпляр добавлен'
@@ -314,7 +316,12 @@ def copy_status(copy_id: int) -> Response:
     try:
         affected = db.execute(conn, SQL_UPDATE_COPY_STATUS, (status, copy_id))
         if affected == 0:
-            abort(404)
+            # UPDATE возвращает ИЗМЕНЁННЫЕ строки: 0 — статус уже таков
+            # у своего экземпляра; чужой id узнаётся выборкой.
+            if db.fetch_one(conn, SQL_COPY_OWN_BY_ID, (copy_id,)) is None:
+                abort(404)
+            flash(TEXT_ALREADY_PROCESSED, 'error')
+            return redirect(url_for('librarian.copies'))
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -338,13 +345,19 @@ def copy_unarchive(copy_id: int) -> Response:
 
 
 def _set_copy_archived(copy_id: int, archived: int) -> Response:
-    """Изменить признак архива своего экземпляра; чужой — 404."""
+    """Изменить признак архива своего экземпляра; чужой — 404,
+    повторное действие — сообщение без изменения данных."""
     conn = get_db()
     try:
         affected = db.execute(conn, SQL_UPDATE_COPY_ARCHIVED,
                               (archived, copy_id))
         if affected == 0:
-            abort(404)
+            # UPDATE возвращает ИЗМЕНЁННЫЕ строки: 0 — признак уже таков
+            # у своего экземпляра; чужой id узнаётся выборкой.
+            if db.fetch_one(conn, SQL_COPY_OWN_BY_ID, (copy_id,)) is None:
+                abort(404)
+            flash(TEXT_ALREADY_PROCESSED, 'error')
+            return redirect(url_for('librarian.copies'))
         db.commit(conn)
     except mysql.connector.Error as exc:
         db.rollback(conn)
@@ -467,13 +480,19 @@ def book_unarchive(book_id: int) -> Response:
 
 
 def _set_book_archived(book_id: int, archived: int) -> Response:
-    """Изменить признак архива своей карточки; чужая — 404."""
+    """Изменить признак архива своей карточки; чужая — 404, повторное
+    действие — сообщение без изменения данных и записи в журнал."""
     conn = get_db()
     try:
         affected = db.execute(conn, SQL_UPDATE_BOOK_ARCHIVED,
                               (archived, book_id))
         if affected == 0:
-            abort(404)
+            # UPDATE возвращает ИЗМЕНЁННЫЕ строки: 0 — признак уже таков
+            # у своей карточки; чужой id узнаётся выборкой.
+            if db.fetch_one(conn, SQL_BOOK_OWN_BY_ID, (book_id,)) is None:
+                abort(404)
+            flash(TEXT_ALREADY_PROCESSED, 'error')
+            return redirect(url_for('librarian.books'))
         action = 'book_archive' if archived else 'book_unarchive'
         db.log_action(conn, current_user(), action, 'book', book_id)
         db.commit(conn)
@@ -894,13 +913,14 @@ def debts() -> str:
     conn = get_db()
     loans_rows = db.fetch_all(conn, SQL_LOANS_OVERDUE)
     for row in loans_rows:
-        # loan_status даёт «Просрочена», число дней — из days_overdue.
+        # loan_status даёт «Просрочена», форма слова — plural_days.
         row['status_text'] = (
             f"{loan_status(row['due_date'], row['return_date'])}"
-            f" на {row['days_overdue']} дней")
+            f" на {row['days_overdue']} {plural_days(row['days_overdue'])}")
     transfers = db.fetch_all(conn, SQL_TRANSFERS_OVERDUE)
     for row in transfers:
-        row['status_text'] = f"Просрочена на {row['days_overdue']} дней"
+        row['status_text'] = (f"Просрочена на {row['days_overdue']} "
+                              f"{plural_days(row['days_overdue'])}")
     return render_template('librarian/debts.html', loans=loans_rows,
                            transfers=transfers)
 

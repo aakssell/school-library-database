@@ -157,12 +157,14 @@ def run(ctx: dict) -> None:
     token = weblib.csrf_token(client)
 
     # 5. Создание с занятым логином: откат, читатель не создан.
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
     readers_before = weblib.root_rows(SQL_COUNT_READERS)[0]['n']
-    response = client.post('/librarian/readers/add', data={
-        'last_name': 'Повторова', 'first_name': 'Полина',
-        'login': DUP_LOGIN, 'password': ctx['app_password'],
-        'password_confirm': ctx['app_password'],
-        'csrf_token': token}, follow_redirects=True)
+    with weblib.quiet(app):
+        response = client.post('/librarian/readers/add', data={
+            'last_name': 'Повторова', 'first_name': 'Полина',
+            'login': DUP_LOGIN, 'password': ctx['app_password'],
+            'password_confirm': ctx['app_password'],
+            'csrf_token': token}, follow_redirects=True)
     dblib.check('читатели: занятый логин — сообщение, читатель не создан',
                 response.status_code == 200
                 and _has_text(response, TEXT_DUP_LOGIN)

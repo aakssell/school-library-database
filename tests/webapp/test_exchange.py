@@ -49,6 +49,8 @@ STATUS_RETURNED = 'Возвращена'
 STATUS_REJECTED = 'Отклонена'
 TEXT_ON_HANDS = 'На руках у принимающей библиотеки'
 BUTTON_CONFIRM = 'Подтвердить возврат'
+TEXT_CONFIRM_NOTE = 'Возврат переданного экземпляра подтверждает библиотека-владелец.'
+TEXT_NO_INCOMING = 'Входящих передач нет'
 
 # Срок заявки «сегодня + 30 дней»; уведомления — запуск за 10.01.2027.
 UNTIL_DAYS = timedelta(days=30)
@@ -128,8 +130,10 @@ def run(ctx: dict) -> None:
                 repr(log_rows))
 
     # 2. Количество 10 по книге 6 (экземпляров нет) — отказ триггера.
-    response = client.post('/librarian/requests/add', data=_request_data(
-        token, 6, 10, today + UNTIL_DAYS), follow_redirects=True)
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
+    with weblib.quiet(app):
+        response = client.post('/librarian/requests/add', data=_request_data(
+            token, 6, 10, today + UNTIL_DAYS), follow_redirects=True)
     dblib.check('заявки: 10 экземпляров книги 6 — «Запрошено больше '
                 'экземпляров, чем свободно во всех библиотеках»',
                 response.status_code == 200
@@ -169,6 +173,16 @@ def run(ctx: dict) -> None:
                 not _has_text(response, STATUS_APPROVED)
                 and not _has_text(response, STATUS_RETURNED),
                 'в списке чужая заявка')
+
+    # 4бис. Пометка о возврате видна и без входящих передач (задача 12):
+    # у библиотеки 2 входящих передач нет.
+    response = client.get('/librarian/transfers')
+    dblib.check('передачи: пометка «возврат подтверждает владелец» видна '
+                'и без входящих',
+                response.status_code == 200
+                and _has_text(response, TEXT_CONFIRM_NOTE)
+                and _has_text(response, TEXT_NO_INCOMING),
+                f'код {response.status_code}')
 
     # 5. Статусы «Одобрена», «Возвращена», «Отклонена» (данные меняет root).
     weblib.root_exec(SQL_REQUEST_APPROVE, (request2_id,))

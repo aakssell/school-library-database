@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from cryptography.fernet import Fernet
 from flask import Blueprint, Flask
 from werkzeug.test import TestResponse
@@ -33,6 +35,9 @@ TEXT_READER_REJECTED = 'Читательский билет отклонён'
 TEXT_USER_BLOCKED = 'Учётная запись заблокирована'
 TEXT_DB_UNAVAILABLE = 'Учётная запись базы данных недоступна'
 TEXT_LOGIN_TAKEN = 'Такой логин уже занят'
+TEXT_LOGIN_TOO_LONG = 'Логин — не более 50 знаков'
+TEXT_PASSWORD_TOO_LONG = 'Пароль — не более 128 знаков'
+TEXT_INTERNAL_ERROR = 'Внутренняя ошибка сервера'
 
 
 def _probe(app: Flask) -> None:
@@ -56,6 +61,16 @@ def _probe(app: Flask) -> None:
     def admin_index() -> str:
         """Заглушка панели главного администратора."""
         return 'Панель администратора'
+
+    # Маршрут-заглушка неперехваченного исключения (страница 500, задача 12).
+    # PROPAGATE_EXCEPTIONS выключен: TESTING его включает, а проверке нужна
+    # страница ошибки, а не поднятая ошибка.
+    app.config['PROPAGATE_EXCEPTIONS'] = False
+
+    @probe.route('/boom')
+    def boom_view() -> str:
+        """Заглушка: неперехваченное исключение (только в проверке)."""
+        raise RuntimeError('проверка страницы 500')
 
     app.register_blueprint(probe)
 
@@ -101,6 +116,33 @@ def run(ctx: dict) -> None:
                 f'код {response.status_code}')
     with client.session_transaction() as sess:
         dblib.check('вход: неверный пароль — uid в сессии нет',
+                    'uid' not in sess, repr(sess))
+
+    # 2бис. Неудачный вход очищает прежнюю сессию (задача 12).
+    response = weblib.login(client, ctx, 't_reader1')
+    dblib.check('вход: перед проверкой сессии — вход t_reader1',
+                response.status_code == 302
+                and _location(response).endswith('/my/loans'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    response = client.get('/my/loans')
+    dblib.check('вход: до неудачной попытки /my/loans открыт',
+                response.status_code == 200
+                and _has_text(response, 'Мои выдачи'),
+                f'код {response.status_code}')
+    response = client.post('/login', data={
+        'login': 't_reader1', 'password': 'неверный-пароль',
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('вход: неудачная попытка — фраза отказа',
+                response.status_code == 200
+                and _has_text(response, TEXT_LOGIN_FAIL),
+                f'код {response.status_code}')
+    response = client.get('/my/loans')
+    dblib.check('вход: после неудачной попытки /my/loans закрыт',
+                response.status_code == 302
+                and _location(response).endswith('/login'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    with client.session_transaction() as sess:
+        dblib.check('вход: после неудачной попытки uid в сессии нет',
                     'uid' not in sess, repr(sess))
 
     # 3. Вход t_reader1 (активный читатель) — /my/loans, uid = 105
@@ -167,8 +209,10 @@ def run(ctx: dict) -> None:
                     sess.get('uid') == 102, repr(sess))
 
     # 8. Нет учётной записи MySQL — сообщение, не трассировка
+    # Ожидаемая ошибка: ERROR-запись журнала приглушается (задача 12).
     dblib.drop_test_account('staff_103')
-    response = weblib.login(client, ctx, 't_librarian1')
+    with weblib.quiet(app):
+        response = weblib.login(client, ctx, 't_librarian1')
     dblib.check('вход t_librarian1: без учётной записи MySQL — 200 и сообщение',
                 response.status_code == 200
                 and _has_text(response, TEXT_DB_UNAVAILABLE),
@@ -242,6 +286,33 @@ def run(ctx: dict) -> None:
                 and _has_text(response, 'Страница не найдена'),
                 f'код {response.status_code}')
 
+    # 11бис. Неперехваченное исключение — русская страница 500 (задача 12).
+    # Ожидаемая ошибка: ERROR-записи журнала собираются обработчиком
+    # и не печатаются в вывод прогона.
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        """Собиратель записей журнала приложения (в вывод не печатает)."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    capture = _Capture()
+    app.logger.addHandler(capture)
+    try:
+        with weblib.quiet(app):
+            response = client.get('/boom')
+    finally:
+        app.logger.removeHandler(capture)
+    dblib.check('страница ошибок: 500 с текстом «Внутренняя ошибка сервера»',
+                response.status_code == 500
+                and _has_text(response, TEXT_INTERNAL_ERROR)
+                and b'Traceback' not in response.data,
+                f'код {response.status_code}')
+    dblib.check('страница ошибок: исключение записано в журнал приложения',
+                any(record.levelno >= logging.ERROR for record in records),
+                'записей уровня ERROR нет')
+
     # 12. Регистрация читателя
     readers_before = _rows_count(SQL_COUNT_READERS)
     users_before = _rows_count(SQL_COUNT_APP_USERS)
@@ -304,3 +375,37 @@ def run(ctx: dict) -> None:
                 _rows_count(SQL_COUNT_READERS) == readers_before + 1
                 and _rows_count(SQL_COUNT_APP_USERS) == users_before + 1,
                 'появились лишние строки')
+
+    # 15. Серверная проверка длины логина и пароля (задача 12).
+    response = client.post('/register', data={
+        'last_name': 'Длиннова', 'first_name': 'Дарья',
+        'library_id': '3', 'login': 'longpwd',
+        'password': 'д' * 129, 'password_confirm': 'д' * 129,
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('регистрация: пароль из 129 знаков — 200 и сообщение',
+                response.status_code == 200
+                and _has_text(response, TEXT_PASSWORD_TOO_LONG),
+                f'код {response.status_code}')
+    dblib.check('регистрация: пароль из 129 знаков — новых строк нет',
+                _rows_count(SQL_COUNT_READERS) == readers_before + 1
+                and _rows_count(SQL_COUNT_APP_USERS) == users_before + 1,
+                'появились лишние строки')
+    response = client.post('/register', data={
+        'last_name': 'Длиннова', 'first_name': 'Дарья',
+        'library_id': '3', 'login': 'л' * 51,
+        'password': ctx['app_password'],
+        'password_confirm': ctx['app_password'],
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('регистрация: логин из 51 знака — 200 и сообщение',
+                response.status_code == 200
+                and _has_text(response, TEXT_LOGIN_TOO_LONG),
+                f'код {response.status_code}')
+
+    # 16. Вход с паролем длиннее 128 — общая фраза отказа (задача 12).
+    response = client.post('/login', data={
+        'login': 't_reader1', 'password': 'п' * 129,
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('вход: пароль из 129 знаков — 200 и фраза отказа',
+                response.status_code == 200
+                and _has_text(response, TEXT_LOGIN_FAIL),
+                f'код {response.status_code}')
