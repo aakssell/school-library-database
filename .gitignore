@@ -25,6 +25,7 @@ db/mysql-init/
 # Секреты — пароли, ключи, локальные настройки подключения
 db/.db_password.txt
 db/*.local.sql
+webapp/instance/
 .env
 .env.*
 !.env.example
