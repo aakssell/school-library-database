@@ -265,10 +265,22 @@ def _check_ensure_app_reader(root, s, ctx: dict) -> None:
 
 
 def _check_repair_roles(root, s) -> None:
-    """9. repair_roles: роли выданы всем учётным записям сотрудников."""
+    """9. repair_roles: роли сотрудников и общей учётной записи."""
+    # root отзывает роль читателя у общей учётной записи стенда
+    # (пароль не трогается); repair должен вернуть грант на место.
+    dblib.query(f"REVOKE {ROLE_READER} FROM '{s.app_reader_user}'@'127.0.0.1'")
+    grants = dblib.query(f"SHOW GRANTS FOR '{s.app_reader_user}'@'127.0.0.1'")
+    dblib.check('repair: после отзыва у общей записи нет r_reader',
+                all(ROLE_READER not in line[0] for line in grants),
+                repr(grants))
     granted = staff.repair_roles(root, s)
-    dblib.check('repair_roles: выданы роли четырём учётным записям стенда',
-                granted == 4, str(granted))
+    dblib.check('repair_roles: выданы роли пяти учётным записям стенда '
+                '(четыре сотрудника и общая)',
+                granted == 5, str(granted))
+    grants = dblib.query(f"SHOW GRANTS FOR '{s.app_reader_user}'@'127.0.0.1'")
+    dblib.check('repair: роль r_reader общей записи восстановлена',
+                any(ROLE_READER in line[0] for line in grants),
+                repr(grants))
     row = _row(root, 't_librarian2')
     conn = db.staff_connection(s, row)
     current = db.fetch_one(conn, SQL_CURRENT_ROLE)

@@ -197,14 +197,20 @@ def ensure_app_reader(root: MySQLConnection, s: Settings) -> str:
 
 
 def repair_roles(root: MySQLConnection, s: Settings) -> int:
-    """Заново выдать роли всем существующим учётным записям сотрудников
-    (после пересборки базы); возвращает число учётных записей."""
+    """Заново выдать роли существующим учётным записям сотрудников
+    и общей учётной записи приложения (после пересборки базы роли
+    отзываются у всех); возвращает число учётных записей. Отсутствующую
+    общую запись создаёт setup.py init, а не repair."""
     granted = 0
     for row in _root.root_rows(root, SQL_STAFF_ROWS):
         account = _account_name(row['id'])
         if _account_exists(root, account):
             _grant(root, account, MYSQL_ROLE_BY_ROLE[row['role']])
             granted += 1
+    if _account_exists(root, s.app_reader_user):
+        # Повторная выдача роли идемпотентна: ошибки не будет.
+        _grant(root, s.app_reader_user, MYSQL_ROLE_BY_ROLE['reader'])
+        granted += 1
     return granted
 
 
@@ -263,6 +269,10 @@ def _dispatch(root: MySQLConnection, command: str, rest: list[str]) -> None:
         print(f'Разблокирован: {rest[0]}')
     elif command == 'repair':
         granted = repair_roles(root, s)
+        if not _account_exists(root, s.app_reader_user):
+            # Саму запись создаёт setup.py init, repair — только роли.
+            print(f'Общая учётная запись {s.app_reader_user} не найдена: '
+                  'выполните webapp\\tools\\setup.py init')
         print(f'Роли выданы учётным записям: {granted}')
 
 
