@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+<!--
+  Читатели библиотеки: список с фильтром по статусу билета; у каждого —
+  ФИО (ссылка на страницу читателя), билет, статус, логин и действия.
+-->
+{% block title %}Читатели{% endblock %}
+{% block content %}
+<h2>Читатели</h2>
+
+<form method="get" action="{{ up }}/readers" class="form">
+  <label>Статус билета
+    <select name="status">
+      <option value="">Все статусы</option>
+      {% for code, label in statuses %}
+      <option value="{{ code }}"{% if code == status %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Показать</button>
+</form>
+
+<p class="actions"><a href="{{ up }}/readers/add">Добавить читателя</a></p>
+
+{% if readers %}
+<table>
+  <tr>
+    <th>ФИО</th>
+    <th>Билет</th>
+    <th>Статус</th>
+    <th>Логин</th>
+    <th>Действия</th>
+  </tr>
+  {% for reader in readers %}
+  <tr>
+    <td><a href="{{ up }}/readers/{{ reader.id }}">{{ reader.last_name }}
+      {{ reader.first_name }}{% if reader.patronymic %}
+      {{ reader.patronymic }}{% endif %}</a></td>
+    <td>{{ reader.ticket_number or '—' }}</td>
+    <td>{{ reader.status_label }}</td>
+    <td>{{ reader.login or '—' }}</td>
+    <td class="actions">
+      {% if reader.status == 'pending' %}
+      <form method="post" action="{{ up }}/readers/{{ reader.id }}/approve">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Одобрить</button>
+      </form>
+      <form method="post" action="{{ up }}/readers/{{ reader.id }}/reject">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Отклонить</button>
+      </form>
+      {% endif %}
+      {% if reader.status == 'blocked' %}
+      <form method="post" action="{{ up }}/readers/{{ reader.id }}/unblock">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Разблокировать</button>
+      </form>
+      {% else %}
+      <form method="post" action="{{ up }}/readers/{{ reader.id }}/block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Заблокировать</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Читателей нет</p>
+{% endif %}
+{% endblock %}

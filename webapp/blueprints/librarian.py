@@ -1,5 +1,5 @@
 # Автор: Кошелева Екатерина
-"""Чертёж librarian: фонд и карточки книг (задача 7 плана)."""
+"""Чертёж librarian: фонд и карточки книг (задача 7), читатели (задача 8)."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import mysql.connector
 from flask import (Blueprint, Response, abort, current_app, flash, redirect,
                    render_template, request, url_for)
 from mysql.connector import MySQLConnection
+from werkzeug.security import generate_password_hash
 
 from webapp import db
-from webapp.auth import current_user, get_db, role_required
-from webapp.labels import COPY_STATUS
+from webapp.auth import (current_user, get_db, role_required,
+                         validate_credentials)
+from webapp.labels import COPY_STATUS, READER_STATUS, loan_status
 
 bp = Blueprint('librarian', __name__)
 
@@ -58,6 +60,46 @@ SQL_BOOK_AUTHORS = """SELECT a.last_name, a.first_name, a.patronymic
 SQL_DELETE_BOOK_AUTHORS = "DELETE FROM v_book_author WHERE book_id = %s"
 SQL_INSERT_BOOK_AUTHOR = "INSERT INTO v_book_author (book_id, author_id) VALUES (%s, %s)"
 
+# --- Читатели ---
+
+SQL_READERS = """
+SELECT r.id, r.last_name, r.first_name, r.patronymic, r.ticket_number, r.status,
+       u.id AS app_user_id, u.login, u.is_blocked
+FROM v_reader r
+LEFT JOIN v_app_user_reader_own u ON u.reader_id = r.id
+WHERE (%s IS NULL OR r.status = %s)
+ORDER BY r.last_name, r.first_name, r.id"""
+SQL_READER_BY_ID = """
+SELECT r.id, r.last_name, r.first_name, r.patronymic, r.ticket_number, r.status,
+       u.id AS app_user_id, u.login, u.is_blocked
+FROM v_reader r
+LEFT JOIN v_app_user_reader_own u ON u.reader_id = r.id
+WHERE r.id = %s"""
+SQL_INSERT_READER = """INSERT INTO v_reader (last_name, first_name, patronymic,
+                      library_id, ticket_number, status)
+    VALUES (%s, %s, %s, cur_lib(), %s, %s)"""
+SQL_INSERT_READER_USER = """INSERT INTO v_app_user_reader_own
+    (login, password_hash, role, library_id, reader_id, is_blocked)
+    VALUES (%s, %s, 'reader', NULL, %s, 0)"""
+SQL_UPDATE_READER = """UPDATE v_reader
+    SET last_name = %s, first_name = %s, patronymic = %s
+    WHERE id = %s"""
+SQL_UPDATE_READER_APPROVE = """UPDATE v_reader SET status = 'active',
+    ticket_number = %s
+    WHERE id = %s AND status = 'pending'"""
+SQL_UPDATE_READER_REJECT = """UPDATE v_reader SET status = 'rejected'
+    WHERE id = %s AND status = 'pending'"""
+SQL_UPDATE_READER_BLOCK = "UPDATE v_reader SET status = 'blocked' WHERE id = %s"
+SQL_UPDATE_READER_UNBLOCK = """UPDATE v_reader
+    SET status = IF(ticket_number IS NULL, 'pending', 'active')
+    WHERE id = %s AND status = 'blocked'"""
+SQL_UPDATE_READER_USER_BLOCKED = """UPDATE v_app_user_reader_own
+    SET is_blocked = %s WHERE reader_id = %s"""
+SQL_UPDATE_READER_USER_PASSWORD = """UPDATE v_app_user_reader_own
+    SET password_hash = %s WHERE reader_id = %s"""
+SQL_READER_LOANS = """SELECT * FROM v_loan_info WHERE reader_id = %s
+    ORDER BY return_date IS NULL DESC, due_date, id"""
+
 # Нецифровые знаки (дефисы, пробелы) отбрасываются из введённого ISBN.
 _ISBN_NOT_DIGIT = re.compile(r'\D')
 
@@ -78,6 +120,20 @@ MSG_COPY_ADDED = 'Экземпляр добавлен'
 MSG_BOOK_CREATED = 'Карточка создана'
 MSG_BOOK_EDITED = 'Карточка изменена'
 MSG_BOOK_DELETED = 'Карточка удалена'
+MSG_READER_ADDED = 'Читатель добавлен'
+MSG_READER_EDITED = 'Читатель изменён'
+MSG_READER_APPROVED = 'Читатель одобрен, билет присвоен'
+MSG_READER_REJECTED = 'Читатель отклонён'
+MSG_READER_BLOCKED = 'Читатель заблокирован'
+MSG_READER_UNBLOCKED = 'Читатель разблокирован'
+MSG_READER_PASSWORD = 'Пароль входа изменён'
+
+# Русские тексты страниц читателей.
+TEXT_LAST_NAME_REQUIRED = 'Укажите фамилию'
+TEXT_FIRST_NAME_REQUIRED = 'Укажите имя'
+TEXT_PASSWORD_SHORT = 'Пароль — не менее 8 знаков'
+TEXT_READER_ALREADY = 'Читатель уже обработан'
+TEXT_READER_NO_ACCOUNT = 'У читателя нет учётной записи для входа'
 
 
 # --- Фонд ---
@@ -347,6 +403,253 @@ def book_delete(book_id: int) -> Response:
         else:
             flash(db.db_error_text(exc), 'error')
     return redirect(url_for('librarian.books'))
+
+
+# --- Читатели ---
+
+
+@bp.route('/librarian/readers')
+@role_required('librarian')
+def readers() -> str:
+    """Список читателей своей библиотеки с фильтром по статусу билета."""
+    status = (request.args.get('status') or '').strip()
+    if status not in READER_STATUS:
+        status = ''
+    conn = get_db()
+    rows = db.fetch_all(conn, SQL_READERS, (status or None, status or None))
+    for row in rows:
+        row['status_label'] = READER_STATUS.get(row['status'], row['status'])
+    statuses = list(READER_STATUS.items())
+    return render_template('librarian/readers.html', readers=rows,
+                           statuses=statuses, status=status)
+
+
+@bp.route('/librarian/readers/add', methods=['GET', 'POST'])
+@role_required('librarian')
+def reader_add() -> Response | str:
+    """Новый читатель: логин и пароль — по желанию, можно сразу активировать."""
+    if request.method == 'POST':
+        errors = _reader_form_errors()
+        if not errors:
+            return _save_reader()
+        for message in errors:
+            flash(message, 'error')
+    return _render_reader_form()
+
+
+def _save_reader() -> Response:
+    """Записать читателя, его учётную запись и билет одной транзакцией."""
+    conn = get_db()
+    last_name = (request.form.get('last_name') or '').strip()
+    first_name = (request.form.get('first_name') or '').strip()
+    patronymic = (request.form.get('patronymic') or '').strip() or None
+    login_name = (request.form.get('login') or '').strip()
+    password = request.form.get('password') or ''
+    activate = bool((request.form.get('activate') or '').strip())
+    try:
+        # Билет зависит от id читателя, поэтому присваивается после вставки.
+        reader_id = db.execute(conn, SQL_INSERT_READER,
+                               (last_name, first_name, patronymic, None,
+                                'pending'))
+        if login_name:
+            db.execute(conn, SQL_INSERT_READER_USER, (
+                login_name, generate_password_hash(password), reader_id))
+        if activate:
+            db.execute(conn, SQL_UPDATE_READER_APPROVE,
+                       (_ticket_number(reader_id), reader_id))
+        db.log_action(conn, current_user(), 'reader_add', 'reader', reader_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('добавление читателя: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+        return _render_reader_form()
+    flash(MSG_READER_ADDED)
+    return redirect(url_for('librarian.readers'))
+
+
+@bp.route('/librarian/readers/<int:reader_id>')
+@role_required('librarian')
+def reader_detail(reader_id: int) -> str:
+    """Страница читателя: данные билета, активные выдачи и история."""
+    conn = get_db()
+    reader = db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,))
+    if reader is None:
+        abort(404)
+    reader['status_label'] = READER_STATUS.get(reader['status'],
+                                               reader['status'])
+    active_loans: list[dict] = []
+    returned_loans: list[dict] = []
+    for row in db.fetch_all(conn, SQL_READER_LOANS, (reader_id,)):
+        row['status_text'] = loan_status(row['due_date'], row['return_date'])
+        if row['return_date'] is None:
+            active_loans.append(row)
+        else:
+            returned_loans.append(row)
+    return render_template('librarian/reader_detail.html', reader=reader,
+                           active_loans=active_loans,
+                           returned_loans=returned_loans)
+
+
+@bp.route('/librarian/readers/<int:reader_id>/edit', methods=['POST'])
+@role_required('librarian')
+def reader_edit(reader_id: int) -> Response:
+    """Изменение фамилии, имени и отчества своего читателя."""
+    last_name = (request.form.get('last_name') or '').strip()
+    first_name = (request.form.get('first_name') or '').strip()
+    patronymic = (request.form.get('patronymic') or '').strip() or None
+    errors: list[str] = []
+    if not last_name:
+        errors.append(TEXT_LAST_NAME_REQUIRED)
+    if not first_name:
+        errors.append(TEXT_FIRST_NAME_REQUIRED)
+    if errors:
+        for message in errors:
+            flash(message, 'error')
+        return redirect(url_for('librarian.reader_detail',
+                                reader_id=reader_id))
+    conn = get_db()
+    try:
+        affected = db.execute(conn, SQL_UPDATE_READER, (
+            last_name, first_name, patronymic, reader_id))
+        # UPDATE возвращает число ИЗМЕНЁННЫХ строк: 0 бывает и у своего
+        # читателя с теми же значениями. Чужой id узнаётся по выборке.
+        if affected == 0 and db.fetch_one(conn, SQL_READER_BY_ID,
+                                          (reader_id,)) is None:
+            abort(404)
+        db.log_action(conn, current_user(), 'reader_edit', 'reader',
+                      reader_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('изменение читателя: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+    else:
+        flash(MSG_READER_EDITED)
+    return redirect(url_for('librarian.reader_detail', reader_id=reader_id))
+
+
+@bp.route('/librarian/readers/<int:reader_id>/approve', methods=['POST'])
+@role_required('librarian')
+def reader_approve(reader_id: int) -> Response:
+    """Одобрение: активация билета и присвоение номера."""
+    return _reader_transition(reader_id, SQL_UPDATE_READER_APPROVE,
+                              (_ticket_number(reader_id), reader_id),
+                              'reader_approve', MSG_READER_APPROVED)
+
+
+@bp.route('/librarian/readers/<int:reader_id>/reject', methods=['POST'])
+@role_required('librarian')
+def reader_reject(reader_id: int) -> Response:
+    """Отклонение читателя, ожидающего проверки."""
+    return _reader_transition(reader_id, SQL_UPDATE_READER_REJECT,
+                              (reader_id,), 'reader_reject',
+                              MSG_READER_REJECTED)
+
+
+@bp.route('/librarian/readers/<int:reader_id>/block', methods=['POST'])
+@role_required('librarian')
+def reader_block(reader_id: int) -> Response:
+    """Блокировка читателя и его учётной записи входа."""
+    return _reader_transition(reader_id, SQL_UPDATE_READER_BLOCK,
+                              (reader_id,), 'reader_block', MSG_READER_BLOCKED,
+                              account_blocked=1)
+
+
+@bp.route('/librarian/readers/<int:reader_id>/unblock', methods=['POST'])
+@role_required('librarian')
+def reader_unblock(reader_id: int) -> Response:
+    """Разблокировка: статус по билету, учётная запись включается."""
+    return _reader_transition(reader_id, SQL_UPDATE_READER_UNBLOCK,
+                              (reader_id,), 'reader_unblock',
+                              MSG_READER_UNBLOCKED, account_blocked=0)
+
+
+@bp.route('/librarian/readers/<int:reader_id>/password', methods=['POST'])
+@role_required('librarian')
+def reader_password(reader_id: int) -> Response:
+    """Сброс пароля входа читателя (учётной записи приложения)."""
+    password = request.form.get('password') or ''
+    if len(password) < 8:
+        flash(TEXT_PASSWORD_SHORT, 'error')
+        return redirect(url_for('librarian.reader_detail',
+                                reader_id=reader_id))
+    conn = get_db()
+    try:
+        affected = db.execute(conn, SQL_UPDATE_READER_USER_PASSWORD, (
+            generate_password_hash(password), reader_id))
+        if affected == 0:
+            # Учётной записи нет или читатель чужой: чужой — 404.
+            if db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,)) is None:
+                abort(404)
+            flash(TEXT_READER_NO_ACCOUNT, 'error')
+            return redirect(url_for('librarian.reader_detail',
+                                    reader_id=reader_id))
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('сброс пароля читателя: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+    else:
+        flash(MSG_READER_PASSWORD)
+    return redirect(url_for('librarian.reader_detail', reader_id=reader_id))
+
+
+def _reader_transition(reader_id: int, sql: str, params: tuple,
+                       action: str, message: str,
+                       account_blocked: int | None = None) -> Response:
+    """Смена статуса читателя (и блокировки его входа) одной транзакцией;
+    0 строк — чужой id (404) или читатель уже обработан."""
+    conn = get_db()
+    try:
+        affected = db.execute(conn, sql, params)
+        if affected == 0:
+            # UPDATE возвращает число ИЗМЕНЁННЫХ строк: 0 — уже обработан
+            # или чужой id; чужой узнаётся выборкой из v_reader.
+            if db.fetch_one(conn, SQL_READER_BY_ID, (reader_id,)) is None:
+                abort(404)
+            flash(TEXT_READER_ALREADY, 'error')
+            return redirect(url_for('librarian.readers'))
+        if account_blocked is not None:
+            db.execute(conn, SQL_UPDATE_READER_USER_BLOCKED,
+                       (account_blocked, reader_id))
+        db.log_action(conn, current_user(), action, 'reader', reader_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('статус читателя: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+        return redirect(url_for('librarian.readers'))
+    flash(message)
+    return redirect(url_for('librarian.readers'))
+
+
+def _ticket_number(reader_id: int) -> str:
+    """Номер билета «Б-<библиотека>-<читатель>» (уникален по построению)."""
+    return f"Б-{current_user()['library_id']}-{reader_id}"
+
+
+def _reader_form_errors() -> list[str]:
+    """Проверить форму читателя; пустой список — ошибок нет."""
+    errors: list[str] = []
+    if not (request.form.get('last_name') or '').strip():
+        errors.append(TEXT_LAST_NAME_REQUIRED)
+    if not (request.form.get('first_name') or '').strip():
+        errors.append(TEXT_FIRST_NAME_REQUIRED)
+    login_name = (request.form.get('login') or '').strip()
+    password = request.form.get('password') or ''
+    if login_name or password:
+        # Логин и пароль — те же проверки, что при самостоятельной
+        # регистрации (общая функция в auth.py).
+        errors.extend(validate_credentials(request.form))
+    return errors
+
+
+def _render_reader_form() -> str:
+    """Форма читателя со значениями, введёнными пользователем."""
+    values = {name: request.form.get(name) or ''
+              for name in ('last_name', 'first_name', 'patronymic', 'login')}
+    return render_template('librarian/reader_form.html', values=values)
 
 
 # --- Вспомогательные функции ---

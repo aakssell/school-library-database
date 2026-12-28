@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+<!--
+  Страница читателя: данные билета, действия со статусом, изменение ФИО,
+  сброс пароля входа, активные выдачи и история возвратов.
+-->
+{% block title %}Читатель{% endblock %}
+{% block content %}
+<h2>{{ reader.last_name }} {{ reader.first_name }}{% if reader.patronymic %}
+  {{ reader.patronymic }}{% endif %}</h2>
+
+<table>
+  <tr>
+    <th>Билет</th>
+    <td>{{ reader.ticket_number or '—' }}</td>
+  </tr>
+  <tr>
+    <th>Статус</th>
+    <td>{{ reader.status_label }}</td>
+  </tr>
+  <tr>
+    <th>Логин</th>
+    <td>{{ reader.login or '—' }}</td>
+  </tr>
+</table>
+
+<p class="actions">
+  {% if reader.status == 'pending' %}
+  <form method="post" action="{{ up }}/readers/{{ reader.id }}/approve">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Одобрить</button>
+  </form>
+  <form method="post" action="{{ up }}/readers/{{ reader.id }}/reject">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Отклонить</button>
+  </form>
+  {% endif %}
+  {% if reader.status == 'blocked' %}
+  <form method="post" action="{{ up }}/readers/{{ reader.id }}/unblock">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Разблокировать</button>
+  </form>
+  {% else %}
+  <form method="post" action="{{ up }}/readers/{{ reader.id }}/block">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Заблокировать</button>
+  </form>
+  {% endif %}
+</p>
+
+<h3>Изменение читателя</h3>
+<form method="post" action="{{ up }}/readers/{{ reader.id }}/edit" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Фамилия
+    <input type="text" name="last_name" maxlength="100"
+           value="{{ reader.last_name }}" required>
+  </label>
+  <label>Имя
+    <input type="text" name="first_name" maxlength="100"
+           value="{{ reader.first_name }}" required>
+  </label>
+  <label>Отчество
+    <input type="text" name="patronymic" maxlength="100"
+           value="{{ reader.patronymic or '' }}">
+  </label>
+  <button type="submit">Сохранить</button>
+</form>
+
+{% if reader.login %}
+<h3>Сброс пароля входа</h3>
+<form method="post" action="{{ up }}/readers/{{ reader.id }}/password"
+      class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Новый пароль
+    <input type="password" name="password" maxlength="128" required>
+  </label>
+  <button type="submit">Изменить пароль</button>
+</form>
+{% endif %}
+
+<h3>Активные выдачи</h3>
+{% if active_loans %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Дата выдачи</th>
+    <th>Срок возврата</th>
+    <th>Статус</th>
+  </tr>
+  {% for loan in active_loans %}
+  <tr>
+    <td>{{ loan.book_title }}</td>
+    <td>{{ loan.inventory_number }}</td>
+    <td>{{ loan.loan_date|rus_date }}</td>
+    <td>{{ loan.due_date|rus_date }}</td>
+    <td>{{ loan.status_text }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Активных выдач нет</p>
+{% endif %}
+
+<h3>История выдач</h3>
+{% if returned_loans %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Дата выдачи</th>
+    <th>Срок возврата</th>
+    <th>Статус</th>
+  </tr>
+  {% for loan in returned_loans %}
+  <tr>
+    <td>{{ loan.book_title }}</td>
+    <td>{{ loan.inventory_number }}</td>
+    <td>{{ loan.loan_date|rus_date }}</td>
+    <td>{{ loan.due_date|rus_date }}</td>
+    <td>{{ loan.status_text }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Выдач пока не было</p>
+{% endif %}
+
+<p class="actions"><a href="{{ up }}/readers">К списку читателей</a></p>
+{% endblock %}

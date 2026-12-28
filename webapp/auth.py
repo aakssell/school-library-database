@@ -188,20 +188,13 @@ def _login_error() -> str | None:
     return None
 
 
-def validate_registration(form) -> list[str]:
-    """Проверить форму регистрации; пустой список — ошибок нет."""
+def validate_credentials(form) -> list[str]:
+    """Проверить логин, пароль и подтверждение (общая для регистрации
+    и читателя, которого заводит библиотекарь); пустой список — ошибок нет."""
     errors: list[str] = []
-    last_name = (form.get('last_name') or '').strip()
-    first_name = (form.get('first_name') or '').strip()
     login_name = (form.get('login') or '').strip()
     password = form.get('password') or ''
     password_confirm = form.get('password_confirm') or ''
-    library_raw = (form.get('library_id') or '').strip()
-
-    if not last_name:
-        errors.append('Укажите фамилию')
-    if not first_name:
-        errors.append('Укажите имя')
     if _LOGIN_RE.fullmatch(login_name) is None:
         errors.append('Логин — от 3 до 50 знаков: буквы, цифры, '
                       'точка, дефис, подчёркивание')
@@ -209,6 +202,22 @@ def validate_registration(form) -> list[str]:
         errors.append('Пароль — не менее 8 знаков')
     if password != password_confirm:
         errors.append('Пароли не совпадают')
+    return errors
+
+
+def validate_registration(form) -> list[str]:
+    """Проверить форму регистрации; пустой список — ошибок нет."""
+    errors: list[str] = []
+    last_name = (form.get('last_name') or '').strip()
+    first_name = (form.get('first_name') or '').strip()
+    login_name = (form.get('login') or '').strip()
+    library_raw = (form.get('library_id') or '').strip()
+
+    if not last_name:
+        errors.append('Укажите фамилию')
+    if not first_name:
+        errors.append('Укажите имя')
+    errors.extend(validate_credentials(form))
 
     library_id = int(library_raw) if library_raw.isdigit() else None
     if library_id is None or library_id not in _library_ids():

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+<!--
+  Форма нового читателя: ФИО обязательны; логин, пароль и подтверждение —
+  по желанию (для входа читателя); флаг «сразу активировать» присваивает
+  билет немедленно.
+-->
+{% block title %}Новый читатель{% endblock %}
+{% block content %}
+<h2>Новый читатель</h2>
+
+<form method="post" action="{{ up }}/readers/add" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Фамилия
+    <input type="text" name="last_name" maxlength="100"
+           value="{{ values.last_name }}" required>
+  </label>
+  <label>Имя
+    <input type="text" name="first_name" maxlength="100"
+           value="{{ values.first_name }}" required>
+  </label>
+  <label>Отчество
+    <input type="text" name="patronymic" maxlength="100"
+           value="{{ values.patronymic }}">
+  </label>
+  <label>Логин для входа (по желанию)
+    <input type="text" name="login" maxlength="50" value="{{ values.login }}">
+  </label>
+  <label>Пароль (по желанию)
+    <input type="password" name="password" maxlength="128">
+  </label>
+  <label>Подтверждение пароля
+    <input type="password" name="password_confirm" maxlength="128">
+  </label>
+  <label>
+    <input type="checkbox" name="activate" value="on">
+    Сразу активировать и присвоить билет
+  </label>
+  <button type="submit">Создать читателя</button>
+</form>
+
+<p class="actions"><a href="{{ up }}/readers">К списку читателей</a></p>
+{% endblock %}
