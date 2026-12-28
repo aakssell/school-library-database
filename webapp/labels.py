@@ -47,3 +47,12 @@ def loan_status(due_date: date, return_date: date | None) -> str:
     if due_date < date.today():
         return 'Просрочена'
     return 'На руки'
+
+
+# Статус «возвращена» у заявки в базе не хранится — выводится по передачам.
+def request_status(row: dict) -> str:
+    """Статус заявки: из базы, а при закрытых передачах — «Возвращена»."""
+    if (row['status'] == 'approved' and row['transfer_count'] > 0
+            and row['returned_count'] == row['transfer_count']):
+        return 'Возвращена'
+    return REQUEST_STATUS.get(row['status'], row['status'])

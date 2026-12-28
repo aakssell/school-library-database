@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+<!--
+  Передачи литературы: входящие (кто передал экземпляр и до какой даты;
+  возврат подтверждает библиотека-владелец) и исходящие (кому передано,
+  даты, состояние, подтверждение возврата открытых передач).
+-->
+{% block title %}Передачи{% endblock %}
+{% block content %}
+<h2>Передачи литературы</h2>
+
+<h3>Входящие</h3>
+{% if incoming %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Кто передал</th>
+    <th>Пользуются до</th>
+  </tr>
+  {% for transfer in incoming %}
+  <tr>
+    <td>{{ transfer.book_title }}</td>
+    <td>{{ transfer.inventory_number }}</td>
+    <td>{{ transfer.owner_library_name }}</td>
+    <td>{{ transfer.date_until|rus_date }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="muted">Возврат переданного экземпляра подтверждает библиотека-владелец.</p>
+{% else %}
+<p>Входящих передач нет</p>
+{% endif %}
+
+<h3>Исходящие</h3>
+{% if outgoing %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Инвентарный номер</th>
+    <th>Передано библиотеке</th>
+    <th>Дата передачи</th>
+    <th>Пользуются до</th>
+    <th>Состояние</th>
+    <th>Действия</th>
+  </tr>
+  {% for transfer in outgoing %}
+  <tr>
+    <td>{{ transfer.book_title }}</td>
+    <td>{{ transfer.inventory_number }}</td>
+    <td>{{ transfer.to_library_name }}</td>
+    <td>{{ transfer.date_from|rus_date }}</td>
+    <td>{{ transfer.date_until|rus_date }}</td>
+    <td>{% if transfer.returned_at is none %}На руках у принимающей библиотеки{% else %}Возвращена {{ transfer.returned_at|rus_date }}{% endif %}</td>
+    <td class="actions">
+      {% if transfer.returned_at is none %}
+      <form method="post" action="{{ up }}/transfers/{{ transfer.id }}/return">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Подтвердить возврат</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Исходящих передач нет</p>
+{% endif %}
+{% endblock %}

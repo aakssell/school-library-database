@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+<!--
+  Заявки библиотеки на литературу: список с книгой, количеством, сроком
+  и статусом; форма подачи заявки (книга из общего каталога, количество,
+  срок пользования).
+-->
+{% block title %}Заявки{% endblock %}
+{% block content %}
+<h2>Заявки на литературу</h2>
+
+{% if requests %}
+<table>
+  <tr>
+    <th>Название</th>
+    <th>Количество</th>
+    <th>Срок пользования</th>
+    <th>Статус</th>
+    <th>Подана</th>
+  </tr>
+  {% for req in requests %}
+  <tr>
+    <td>{{ req.book_title }}</td>
+    <td>{{ req.quantity }}</td>
+    <td>{{ req.date_until|rus_date }}</td>
+    <td>{{ req.status_label }}</td>
+    <td>{{ req.created_at|rus_date }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Заявок нет</p>
+{% endif %}
+
+<h3>Новая заявка</h3>
+<form method="post" action="{{ up }}/requests/add" class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Книга
+    <select name="book_id" required>
+      {% for book in books %}
+      <option value="{{ book.id }}">{{ book.title }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Количество
+    <input type="number" name="quantity" min="1" required>
+  </label>
+  <label>Срок пользования
+    <input type="date" name="date_until" required>
+  </label>
+  <button type="submit">Подать заявку</button>
+</form>
+{% endblock %}

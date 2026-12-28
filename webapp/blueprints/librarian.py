@@ -1,6 +1,6 @@
 # Автор: Кошелева Екатерина
 """Чертёж librarian: фонд и карточки книг (задача 7), читатели (задача 8),
-выдачи и должники (задача 9)."""
+выдачи и должники (задача 9), заявки, передачи и журналы (задача 10)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from werkzeug.security import generate_password_hash
 from webapp import db
 from webapp.auth import (current_user, get_db, role_required,
                          validate_credentials)
-from webapp.labels import COPY_STATUS, READER_STATUS, loan_status
+from webapp.labels import (COPY_STATUS, NOTIFICATION_TYPE, READER_STATUS,
+                           loan_status, request_status)
 
 bp = Blueprint('librarian', __name__)
 
@@ -140,6 +141,25 @@ FROM v_transfer_out t JOIN v_library l ON l.id = t.transferred_to_library_id
 WHERE t.returned_at IS NULL AND t.date_until < CURDATE()
 ORDER BY t.date_until, t.id"""
 
+# --- Заявки, передачи, журналы ---
+
+SQL_REQUESTS_INFO = "SELECT * FROM v_request_info ORDER BY created_at DESC, id"
+# created_at задаётся явно (CURDATE()): у столбца нет значения по умолчанию,
+# а ограничение date_until > created_at сходится с проверкой приложения
+# «срок позже сегодняшней даты».
+SQL_INSERT_REQUEST = """INSERT INTO v_request (requester_library_id, book_id,
+    quantity, date_until, created_by_app_user_id, created_at)
+    VALUES (cur_lib(), %s, %s, %s, %s, CURDATE())"""
+SQL_TRANSFERS_IN = "SELECT * FROM v_transfer_in ORDER BY date_until, id"
+SQL_TRANSFERS_OUT = """SELECT t.*, l.name AS to_library_name
+FROM v_transfer_out t JOIN v_library l ON l.id = t.transferred_to_library_id
+ORDER BY t.returned_at IS NULL DESC, t.date_until, t.id"""
+SQL_RETURN_TRANSFER = """UPDATE v_transfer_return
+    SET returned_at = CURDATE(), returned_by_app_user_id = %s
+    WHERE id = %s AND returned_at IS NULL"""
+SQL_NOTIFICATIONS = "SELECT * FROM v_notification ORDER BY is_read, created_on DESC, id DESC"
+SQL_LOG_OWN = "SELECT * FROM v_action_log_own ORDER BY performed_at DESC, id"
+
 # Нецифровые знаки (дефисы, пробелы) отбрасываются из введённого ISBN.
 _ISBN_NOT_DIGIT = re.compile(r'\D')
 
@@ -189,6 +209,15 @@ TEXT_LOAN_CLOSED = 'Выдача уже закрыта'
 MSG_LOAN_ISSUED = 'Выдача оформлена'
 MSG_LOAN_RETURNED = 'Возврат принят'
 MSG_LOAN_EXTENDED = 'Срок возврата продлён'
+
+# Русские тексты страниц заявок, передач и журналов.
+TEXT_QUANTITY_POSITIVE = 'Количество должно быть больше нуля'
+TEXT_DATE_REQUIRED = 'Укажите срок пользования'
+TEXT_DATE_IN_PAST = 'Срок пользования должен быть позже сегодняшней даты'
+
+# Сообщения об успешных действиях с заявками и передачами.
+MSG_REQUEST_ADDED = 'Заявка подана'
+MSG_TRANSFER_RETURNED = 'Возврат передачи подтверждён'
 
 # Фильтры списка выдач: имя параметра — SQL-константа (без склейки WHERE);
 # запрос с reader_id имеет приоритет над фильтром.
@@ -874,6 +903,123 @@ def debts() -> str:
         row['status_text'] = f"Просрочена на {row['days_overdue']} дней"
     return render_template('librarian/debts.html', loans=loans_rows,
                            transfers=transfers)
+
+
+# --- Заявки, передачи и журналы ---
+
+
+@bp.route('/librarian/requests')
+@role_required('librarian')
+def requests() -> str:
+    """Список заявок библиотеки и форма подачи заявки на литературу."""
+    conn = get_db()
+    rows = db.fetch_all(conn, SQL_REQUESTS_INFO)
+    for row in rows:
+        row['status_label'] = request_status(row)
+    books = db.fetch_all(conn, SQL_BOOKS_ALL)
+    return render_template('librarian/requests.html', requests=rows,
+                           books=books)
+
+
+@bp.route('/librarian/requests/add', methods=['POST'])
+@role_required('librarian')
+def request_add() -> Response:
+    """Подать заявку: проверки приложения, вставка, запись в журнал."""
+    conn = get_db()
+    book_raw = (request.form.get('book_id') or '').strip()
+    book_id = int(book_raw) if book_raw.isdigit() else 0
+    # Карточка должна быть в v_book_all: по архивной заявок не подают.
+    if db.fetch_one(conn, SQL_BOOK_BY_ID, (book_id,)) is None:
+        flash(TEXT_CARD_NOT_FOUND, 'error')
+        return redirect(url_for('librarian.requests'))
+    quantity_raw = (request.form.get('quantity') or '').strip()
+    quantity = int(quantity_raw) if quantity_raw.isdigit() else 0
+    if quantity < 1:
+        flash(TEXT_QUANTITY_POSITIVE, 'error')
+        return redirect(url_for('librarian.requests'))
+    until_raw = (request.form.get('date_until') or '').strip()
+    try:
+        date_until = date.fromisoformat(until_raw)
+    except ValueError:
+        flash(TEXT_DATE_REQUIRED, 'error')
+        return redirect(url_for('librarian.requests'))
+    if date_until <= date.today():
+        flash(TEXT_DATE_IN_PAST, 'error')
+        return redirect(url_for('librarian.requests'))
+    try:
+        # Проверку «не больше свободных экземпляров во всех библиотеках»
+        # делает триггер базы — последняя линия защиты.
+        request_id = db.execute(conn, SQL_INSERT_REQUEST, (
+            book_id, quantity, date_until, current_user()['id']))
+        db.log_action(conn, current_user(), 'request_add', 'request',
+                      request_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('подача заявки: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+        return redirect(url_for('librarian.requests'))
+    flash(MSG_REQUEST_ADDED)
+    return redirect(url_for('librarian.requests'))
+
+
+@bp.route('/librarian/transfers')
+@role_required('librarian')
+def transfers() -> str:
+    """Передачи литературы: входящие (кто передал) и исходящие (кому)."""
+    conn = get_db()
+    incoming = db.fetch_all(conn, SQL_TRANSFERS_IN)
+    libraries = {row['id']: row['name']
+                 for row in db.fetch_all(conn, SQL_LIBRARIES)}
+    for row in incoming:
+        # Кто передал: имя библиотеки-владельца экземпляра из v_library.
+        row['owner_library_name'] = libraries.get(row['owner_library_id'])
+    outgoing = db.fetch_all(conn, SQL_TRANSFERS_OUT)
+    return render_template('librarian/transfers.html', incoming=incoming,
+                           outgoing=outgoing)
+
+
+@bp.route('/librarian/transfers/<int:transfer_id>/return', methods=['POST'])
+@role_required('librarian')
+def transfer_return(transfer_id: int) -> Response:
+    """Подтвердить возврат своего экземпляра; чужой или закрытый — 404."""
+    conn = get_db()
+    try:
+        # UPDATE меняет строки только своего фонда (v_transfer_return), а
+        # отбор returned_at IS NULL не даёт закрыть уже закрытую передачу:
+        # 0 строк — чужой экземпляр либо возврат уже подтверждён.
+        affected = db.execute(conn, SQL_RETURN_TRANSFER,
+                              (current_user()['id'], transfer_id))
+        if affected == 0:
+            abort(404)
+        db.log_action(conn, current_user(), 'transfer_return', 'transfer',
+                      transfer_id)
+        db.commit(conn)
+    except mysql.connector.Error as exc:
+        db.rollback(conn)
+        current_app.logger.error('возврат передачи: %r', exc)
+        flash(db.db_error_text(exc), 'error')
+    else:
+        flash(MSG_TRANSFER_RETURNED)
+    return redirect(url_for('librarian.transfers'))
+
+
+@bp.route('/librarian/notifications')
+@role_required('librarian')
+def notifications() -> str:
+    """Журнал уведомлений читателей своей библиотеки."""
+    rows = db.fetch_all(get_db(), SQL_NOTIFICATIONS)
+    for row in rows:
+        row['type_label'] = NOTIFICATION_TYPE.get(row['type'], row['type'])
+    return render_template('librarian/notifications.html', notifications=rows)
+
+
+@bp.route('/librarian/log')
+@role_required('librarian')
+def log() -> str:
+    """Журнал действий сотрудников своей библиотеки."""
+    rows = db.fetch_all(get_db(), SQL_LOG_OWN)
+    return render_template('librarian/log.html', entries=rows)
 
 
 # --- Вспомогательные функции ---

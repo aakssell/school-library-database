@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+<!-- Журнал уведомлений читателей библиотеки о сроках возврата:
+     дата, читатель, книга, тип, сообщение, отметка о прочтении. -->
+{% block title %}Уведомления{% endblock %}
+{% block content %}
+<h2>Уведомления читателей</h2>
+
+{% if notifications %}
+<table>
+  <tr>
+    <th>Дата</th>
+    <th>Читатель</th>
+    <th>Название</th>
+    <th>Тип</th>
+    <th>Сообщение</th>
+    <th>Состояние</th>
+  </tr>
+  {% for notification in notifications %}
+  <tr>
+    <td>{{ notification.created_on|rus_date }}</td>
+    <td>{{ notification.reader_name }}</td>
+    <td>{{ notification.book_title }}</td>
+    <td>{{ notification.type_label }}</td>
+    <td>{{ notification.message }}</td>
+    <td>{% if notification.is_read %}<span class="muted">Прочитано</span>{% else %}Не прочитано{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Уведомлений нет</p>
+{% endif %}
+{% endblock %}
