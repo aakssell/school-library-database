@@ -1,6 +1,7 @@
 # Автор: Кошелева Екатерина
-"""Проверки структуры и оформления собранной записки: 13 проверок плана
-и регрессионная проверка 14 (порядок XML-элементов).
+"""Проверки структуры и оформления собранной записки: 13 проверок плана,
+регрессионная проверка 14 (порядок XML-элементов), проверка 15 (длинные
+строки листингов) и проверка 16 (шапки приложений).
 
 Запуск из корня проекта:
     .venv\\Scripts\\python.exe docs\\paper\\build\\check_docx.py [файл.docx]
@@ -601,56 +602,235 @@ def check_identifiers(doc: Document) -> list[str]:
     return problems
 
 
-def _normalize_markdown(line: str) -> str:
-    """Убрать разметку строк (для свер файлов, вошедших как текст)."""
-    return re.sub(r"[`*]", "", line).strip()
+def _plain_of_markdown(line: str) -> str:
+    """Текст строки markdown так, как его renderит pandoc без разметки.
+
+    Код в строке (`` `…` ``) входит в документ буквально — звёздочка
+    из `` `test_*.py` `` остаётся звёздочкой; выделение (**…**, *…*)
+    в текст не входит. Содержимое кода прячется в заполнители, чтобы
+    его звёздочки не приняли за разметку выделения.
+    """
+    codes: list[str] = []
+
+    def _stash(m: re.Match) -> str:
+        codes.append(m.group(1))
+        return f"\x00{len(codes) - 1}\x00"
+
+    text = re.sub(r"`([^`]*)`", _stash, line)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], text)
+    text = text.strip()
+    return re.sub(r"^#{1,6}\s+", "", text)
+
+
+# Маркер конца шапки файла сценариев; тот же, что SCENARIOS_PREAMBLE_END
+# в build.py (строки до него заменяет шапка приложения В).
+SCENARIOS_PREAMBLE_END = "Автор: Кошелева Екатерина"
 
 
 def check_appendices(doc: Document, manifest_path: Path) -> list[str]:
-    """13. Полнота листингов приложений: последняя строка файла в тексте."""
+    """13. Полнота листингов приложений: все строки файлов в тексте.
+
+    Для листингов сверяется каждая непустая строка файла, а не только
+    последняя: так ловится обрыв файла в середине. Для файла сценариев
+    (режим markdown) сверяются строки вне таблиц — строки таблиц
+    разбираются на ячейки, в документе они разбиты по абзацам ячеек,
+    и сверяются по страницам PDF отдельной проверкой (check_pdf.py).
+    """
     problems: list[str] = []
-    if not manifest_path.is_file():
-        return [
-            f"манифест приложений не найден: {manifest_path}"
-            " (сначала выполните сборку build.py)"
-        ]
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = load_manifest(manifest_path)
+    if isinstance(manifest, str):
+        return [manifest]
     doc_lines = set()
+    doc_text_ws = re.sub(r"\s+", " ", full_text(doc))
     for p in all_paragraphs(doc):
         for line in para_text(p).split("\n"):
             stripped = line.strip()
             if stripped:
                 doc_lines.add(stripped)
-                doc_lines.add(_normalize_markdown(stripped))
     for entry in manifest:
         source = ROOT / entry["path"]
         if not source.is_file():
             problems.append(f"файл приложения {entry['label']} не найден: {source}")
             continue
-        lines = [
-            ln for ln in source.read_text(encoding="utf-8", errors="replace").splitlines()
-            if ln.strip()
-        ]
-        if not lines:
-            problems.append(f"файл приложения {entry['label']} пуст: {source}")
-            continue
-        last = lines[-1].strip()
+        raw_lines = source.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
         if entry.get("mode") == "markdown":
-            needle = _normalize_markdown(last)
+            missing = _missing_scenario_lines(raw_lines, doc_text_ws)
         else:
-            needle = last
-        if needle not in doc_lines:
+            missing = [
+                ln for ln in raw_lines
+                if ln.strip() and ln.strip() not in doc_lines
+            ]
+        if missing:
+            head = "; ".join(f"«{m.strip()[:50]}»" for m in missing[:3])
+            more = "" if len(missing) <= 3 else f" и ещё {len(missing) - 3}"
             problems.append(
-                f"приложение {entry['label']}: последняя строка файла"
-                f" не попала в документ: «{last[:60]}»"
+                f"приложение {entry['label']}: {len(missing)} строк файла"
+                f" не попали в документ: {head}{more}"
             )
     return problems
+
+
+def _missing_scenario_lines(raw_lines: list[str], doc_text_ws: str) -> list[str]:
+    """Строки файла сценариев вне таблиц, которых нет в тексте документа.
+
+    Строки таблиц (начинаются с «|») пропускаются; текст сворачивается
+    по пробелам, поэтому абзац из нескольких строк-исходников найдётся.
+    """
+    try:
+        cut = next(
+            i for i, ln in enumerate(raw_lines)
+            if ln.strip() == SCENARIOS_PREAMBLE_END
+        ) + 1
+    except StopIteration:
+        return ["<шапка файла сценариев не найдена — нет строки "
+                f"«{SCENARIOS_PREAMBLE_END}»>"]
+    missing: list[str] = []
+    for ln in raw_lines[cut:]:
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("|"):
+            continue
+        needle = re.sub(r"\s+", " ", _plain_of_markdown(stripped))
+        if needle not in doc_text_ws:
+            missing.append(stripped)
+    return missing
+
+
+# Ширина знака Consolas в долях кегля (advance width шрифта: 1126/2048 em).
+CONSOLAS_ADVANCE_EM = 1126 / 2048
+
+
+def listing_width_limit(doc: Document) -> int:
+    """Сколько знаков Consolas текущего кегля листингов помещается в строку.
+
+    Ширина текста на листе A4 с полями ГОСТ делится на ширину знака
+    шрифта листингов (стиль Source Code). Для 9 пт получается 94 знака,
+    для 8 пт — 106.
+    """
+    st = style_of(doc, "Source Code")
+    size = st.font.size.pt if st is not None and st.font.size is not None else 9.0
+    width_pt = (PGSZ_W - PGMAR["left"] - PGMAR["right"]) / 20.0
+    return int(width_pt / (size * CONSOLAS_ADVANCE_EM))
+
+
+def check_listing_width(doc: Document, manifest_path: Path) -> list[str]:
+    """15. Длинные строки листингов: не длиннее строки текста.
+
+    Строка листинга длиннее ширины текста переносится при печати и
+    ломает строки кода. Лечится переносом строки в самом файле базы;
+    если файлы трогать нельзя — уменьшением кегля листингов в
+    make_reference.py (тогда лимит этой проверки растёт автоматически).
+    """
+    problems: list[str] = []
+    manifest = load_manifest(manifest_path)
+    if isinstance(manifest, str):
+        return [manifest]
+    limit = listing_width_limit(doc)
+    for entry in manifest:
+        if entry.get("mode") == "markdown":
+            continue
+        source = ROOT / entry["path"]
+        if not source.is_file():
+            continue  # отсутствие файла уже отмечено проверкой 13
+        for lineno, ln in enumerate(
+            source.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            if len(ln) > limit:
+                problems.append(
+                    f"приложение {entry['label']}, {entry['path']}:{lineno}:"
+                    f" {len(ln)} знаков — длиннее {limit} (перенос при печати)"
+                )
+    if len(problems) > 10:
+        problems.append(f"…и ещё {len(problems) - 10} строк длиннее {limit}")
+    return problems
+
+
+def check_appendix_headings(doc: Document, manifest_path: Path) -> list[str]:
+    """16. Шапки приложений: ПРИЛОЖЕНИЕ X, статус, название, порядок.
+
+    Каждое приложение начинается заголовком «ПРИЛОЖЕНИЕ X» (стиль
+    Heading1), за ним строка статуса в AppendixStatus («(обязательное)»
+    или «(справочное)») и название в AppendixTitle; порядок приложений
+    совпадает с манифестом; подзаголовки файлов (Heading2) на месте.
+    """
+    problems: list[str] = []
+    manifest = load_manifest(manifest_path)
+    if isinstance(manifest, str):
+        return [manifest]
+    # Заголовки и абзацы тела в порядке следования.
+    seq: list[tuple[str, str]] = []
+    for el in body_children(doc):
+        if el.tag == qn("w:p"):
+            seq.append((para_style(el), para_text(el).strip()))
+    headings = [
+        (i, text) for i, (sid, text) in enumerate(seq)
+        if sid == "Heading1" and text.startswith("ПРИЛОЖЕНИЕ")
+    ]
+    # Приложения в порядке манифеста (метки повторяются по файлам).
+    labels: list[str] = []
+    for entry in manifest:
+        if entry["label"] not in labels:
+            labels.append(entry["label"])
+    seen = [text for _, text in headings]
+    if seen != [f"ПРИЛОЖЕНИЕ {label}" for label in labels]:
+        problems.append(
+            f"заголовки приложений в документе {seen!r} не соответствуют"
+            f" манифесту {labels!r} (порядок или состав)"
+        )
+    by_label: dict[str, dict] = {}
+    for entry in manifest:
+        by_label.setdefault(entry["label"], entry)
+    for idx, (pos, text) in enumerate(headings):
+        label = text.removeprefix("ПРИЛОЖЕНИЕ ").strip()
+        entry = by_label.get(label)
+        if entry is None:
+            continue
+        # Статус и название — в ближайших абзацах после заголовка.
+        window = seq[pos + 1: pos + 4]
+        statuses = [t for sid, t in window if sid == "AppendixStatus"]
+        titles = [t for sid, t in window if sid == "AppendixTitle"]
+        expected_status = f"({entry['status']})"
+        if statuses != [expected_status]:
+            problems.append(
+                f"«{text}»: строка статуса {statuses!r}, ожидается"
+                f" {expected_status!r}"
+            )
+        if entry.get("title") not in titles:
+            problems.append(
+                f"«{text}»: название {titles!r}, ожидается"
+                f" «{entry.get('title')}»"
+            )
+        # Подзаголовки файлов — до заголовка следующего приложения.
+        end = headings[idx + 1][0] if idx + 1 < len(headings) else len(seq)
+        section = {t for sid, t in seq[pos + 1: end] if sid == "Heading2"}
+        for file_entry in (
+            e for e in manifest if e["label"] == label and e.get("subtitle")
+        ):
+            if file_entry["subtitle"] not in section:
+                problems.append(
+                    f"«{text}»: нет подзаголовка «{file_entry['subtitle']}»"
+                    f" ({file_entry['path']})"
+                )
+    return problems
+
+
+def load_manifest(manifest_path: Path) -> list | str:
+    """Манифест приложений; строка с ошибкой, если прочитать нельзя."""
+    if not manifest_path.is_file():
+        return (
+            f"манифест приложений не найден: {manifest_path}"
+            " (сначала выполните сборку build.py)"
+        )
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
 
 
 # ---------- Запуск ----------
 
 def main(argv: list[str] | None = None) -> int:
-    """Выполнить 13 проверок и вернуть код возврата."""
+    """Выполнить 16 проверок и вернуть код возврата."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "docx", nargs="?", default=str(DOCX_DEFAULT), help="путь к DOCX-файлу"
@@ -666,6 +846,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Сначала соберите документ: docs/paper/build/build.py")
         return 1
     doc = Document(str(docx_path))
+    manifest = Path(args.manifest)
+
+    def _appendices(document: Document) -> list[str]:
+        return check_appendices(document, manifest)
+
+    def _listing_width(document: Document) -> list[str]:
+        return check_listing_width(document, manifest)
+
+    def _appendix_headings(document: Document) -> list[str]:
+        return check_appendix_headings(document, manifest)
+
     checks: list[tuple[int, str, object]] = [
         (1, "Стили Normal и заголовков", check_styles),
         (2, "Поля страницы и формат листа", check_margins),
@@ -679,26 +870,23 @@ def main(argv: list[str] | None = None) -> int:
         (10, "Заглушки реквизитов (отчёт)", None),
         (11, "Стиль листингов", check_listings),
         (12, "Идентификаторы базы в тексте", check_identifiers),
-        (13, "Полнота листингов приложений", None),
+        (13, "Полнота листингов приложений", _appendices),
         (14, "Порядок XML-элементов (pPr, trPr, settings)", check_xml_order),
+        (15, "Длинные строки листингов", _listing_width),
+        (16, "Шапки приложений: заголовок, статус, название", _appendix_headings),
     ]
     failed = 0
     for num, name, fn in checks:
         try:
             if fn is None:
-                if num == 10:
-                    _, placeholders = check_placeholders(doc)
-                    print(f"[ OK ] {num:2}. {name}")
-                    if placeholders:
-                        print("       Заглушки реквизитов, заполнить перед сдачей:")
-                        for ph in placeholders:
-                            print(f"         {ph}")
-                    else:
-                        print("       заглушек нет")
+                _, placeholders = check_placeholders(doc)
+                print(f"[ OK ] {num:2}. {name}")
+                if placeholders:
+                    print("       Заглушки реквизитов, заполнить перед сдачей:")
+                    for ph in placeholders:
+                        print(f"         {ph}")
                 else:
-                    problems = check_appendices(doc, Path(args.manifest))
-                    _report(num, name, problems)
-                    failed += bool(problems)
+                    print("       заглушек нет")
             else:
                 problems = fn(doc)
                 _report(num, name, problems)

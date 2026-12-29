@@ -232,17 +232,21 @@ def appendix_markdown() -> tuple[str, list[dict]]:
             text = source.read_text(encoding="utf-8", errors="replace").rstrip("\n")
             if subtitle:
                 parts.append(f"## {subtitle} {{-}}\n")
+            entry = {
+                "label": app["label"],
+                "path": rel_path,
+                "mode": mode,
+                "status": app["status"],
+                "title": app["title"],
+                "subtitle": subtitle,
+            }
             if mode == "scenarios":
                 parts.append(_scenarios_body(source, app["label"]))
-                manifest.append(
-                    {"label": app["label"], "path": rel_path, "mode": "markdown"}
-                )
+                manifest.append({**entry, "mode": "markdown"})
             else:
                 language = "sql" if source.suffix == ".sql" else "python"
                 parts.append(_fence(text, language))
-                manifest.append(
-                    {"label": app["label"], "path": rel_path, "mode": "listing"}
-                )
+                manifest.append(entry)
     return "\n".join(parts), manifest
 
 
