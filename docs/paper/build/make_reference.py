@@ -88,12 +88,22 @@ def _set_lang_russian(doc: Document) -> None:
 
 
 def _set_update_fields(doc: Document) -> None:
-    """Word обновит поля (оглавление) при открытии документа."""
+    """Word обновит поля (оглавление) при открытии документа.
+
+    По схеме CT_Settings w:updateFields стоит после w:zoom/w:proofState
+    и до w:compat; вставляется непосредственно перед w:compat (в шаблоне
+    python-docx между ними нет других элементов).
+    """
     settings = doc.settings.element
-    if settings.find(qn("w:updateFields")) is None:
-        node = OxmlElement("w:updateFields")
-        node.set(qn("w:val"), "true")
-        settings.insert(0, node)
+    if settings.find(qn("w:updateFields")) is not None:
+        return
+    node = OxmlElement("w:updateFields")
+    node.set(qn("w:val"), "true")
+    compat = settings.find(qn("w:compat"))
+    if compat is not None:
+        compat.addprevious(node)
+    else:
+        settings.append(node)
 
 
 def _add_or_get(doc: Document, name: str, style_type, base_name: str | None):

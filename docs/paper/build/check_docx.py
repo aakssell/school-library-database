@@ -1,5 +1,6 @@
 # Автор: Кошелева Екатерина
-"""Проверки структуры и оформления собранной записки: 13 проверок плана.
+"""Проверки структуры и оформления собранной записки: 13 проверок плана
+и регрессионная проверка 14 (порядок XML-элементов).
 
 Запуск из корня проекта:
     .venv\\Scripts\\python.exe docs\\paper\\build\\check_docx.py [файл.docx]
@@ -249,7 +250,7 @@ def check_toc(doc: Document) -> list[str]:
 
 
 def check_captions(doc: Document) -> list[str]:
-    """5. Подписи рисунков и таблиц: 12 пт, сквозная нумерация, ссылки."""
+    """5. Подписи рисунков и таблиц: 12 пт, нумерация, ссылки, полнота."""
     problems: list[str] = []
     for style_name in ("Table Caption", "Image Caption"):
         st = style_of(doc, style_name)
@@ -257,8 +258,11 @@ def check_captions(doc: Document) -> list[str]:
             problems.append(f"стиль подписи {style_name!r} отсутствует")
         elif st.font.size != Pt(12):
             problems.append(f"{style_name}: размер {st.font.size}, а не 12 пт")
-    cap_pattern = re.compile(r"^(Таблица|Рисунок)\s+(\d+)\s*[—–-]\s+(\S.*)$")
-    numbered: dict[str, list[int]] = {"Таблица": [], "Рисунок": []}
+    # Номер: сквозной (1, 2, …) — основной текст; с буквой (В.1, В.2, …) — приложение.
+    cap_pattern = re.compile(
+        r"^(Таблица|Рисунок)\s+(\d+|([А-Я])\.(\d+))\s*[—–-]\s+(\S.*)$"
+    )
+    numbered: dict[str, list[str]] = {"Таблица": [], "Рисунок": []}
     plain_lines: list[str] = []
     for p in all_paragraphs(doc):
         text = para_text(p).strip()
@@ -267,7 +271,7 @@ def check_captions(doc: Document) -> list[str]:
         m = cap_pattern.match(text)
         sid = para_style(p)
         if m:
-            kind, num = m.group(1), int(m.group(2))
+            kind, num = m.group(1), m.group(2)
             expected_style = "TableCaption" if kind == "Таблица" else "ImageCaption"
             if sid != expected_style:
                 problems.append(
@@ -275,13 +279,11 @@ def check_captions(doc: Document) -> list[str]:
                     f" ожидается {expected_style!r}"
                 )
             numbered[kind].append(num)
-        elif re.match(r"^(Таблица|Рисунок)\s+\d+", text) and sid not in CAPTION_STYLES:
+        elif re.match(r"^(Таблица|Рисунок)\s+(\d+|[А-Я]\.\d+)", text) and sid not in CAPTION_STYLES:
             plain_lines.append(text[:60])
     for text in plain_lines:
         problems.append(f"строка «{text}…» выглядит подписью, но не в стиле подписи")
-    for kind, nums in numbered.items():
-        if nums != list(range(1, len(nums) + 1)):
-            problems.append(f"номера {kind.lower()} не сквозные: {nums}")
+    problems.extend(_check_caption_sequences(numbered))
     caption_texts = {
         para_text(p).strip()
         for p in all_paragraphs(doc)
@@ -292,14 +294,76 @@ def check_captions(doc: Document) -> list[str]:
         for p in all_paragraphs(doc)
         if para_style(p) not in CAPTION_STYLES and para_text(p).strip() not in caption_texts
     )
-    for kind, nums in numbered.items():
+    # Ссылки в тексте требуются для основного текста (сквозные номера);
+    # таблицы приложений (В.1, …) проверяются на наличие и порядок.
+    for kind in ("Таблица", "Рисунок"):
         stem = "таблиц" if kind == "Таблица" else "рис"
-        for num in nums:
+        for num in (n for n in numbered[kind] if "." not in n):
             if not re.search(rf"{stem}\S*\s+{num}\b", body_wo_captions, re.IGNORECASE):
                 problems.append(
                     f"{kind.lower()} {num} не упомянуто в тексте"
                     f" («в {stem}е {num}»)"
                 )
+    problems.extend(_tables_without_caption(doc))
+    return problems
+
+
+def _check_caption_sequences(numbered: dict[str, list[str]]) -> list[str]:
+    """Сквозные номера без пропусков; для приложений — по каждой букве."""
+    problems: list[str] = []
+    for kind, nums in numbered.items():
+        main = [int(n) for n in nums if "." not in n]
+        if main != list(range(1, len(main) + 1)):
+            problems.append(
+                f"номера {kind.lower()} основного текста не сквозные: {main}"
+            )
+        letters: dict[str, list[int]] = {}
+        for n in nums:
+            if "." in n:
+                letter, _, num = n.partition(".")
+                letters.setdefault(letter, []).append(int(num))
+        for letter, seq in letters.items():
+            if seq != list(range(1, len(seq) + 1)):
+                problems.append(
+                    f"номера {kind.lower()} приложения {letter} не по порядку: {seq}"
+                )
+    return problems
+
+
+def _tables_without_caption(doc: Document) -> list[str]:
+    """Таблицы данных без подписи «Таблица … — …» непосредственно над ними."""
+    problems: list[str] = []
+    children = list(doc.element.body.iterchildren())
+    table_no = 0
+    last_heading = "начало документа"
+    for el in children:
+        if el.tag == qn("w:p"):
+            sid = para_style(el)
+            if sid in HEADING_STYLES and para_text(el).strip():
+                last_heading = para_text(el).strip()[:60]
+            continue
+        if el.tag != qn("w:tbl"):
+            continue
+        tblPr = el.find(qn("w:tblPr"))
+        style = None
+        if tblPr is not None:
+            st = tblPr.find(qn("w:tblStyle"))
+            style = st.get(qn("w:val")) if st is not None else None
+        if style != "Table":
+            # обёртка рисунка (FigureTable) и служебные таблицы не считаются
+            continue
+        table_no += 1
+        prev = el.getprevious()
+        has_caption = (
+            prev is not None
+            and prev.tag == qn("w:p")
+            and para_style(prev) == "TableCaption"
+        )
+        if not has_caption:
+            problems.append(
+                f"таблица №{table_no} (раздел «{last_heading}») без подписи"
+                " «Таблица … — …» над таблицей"
+            )
     return problems
 
 
@@ -461,6 +525,55 @@ def check_listings(doc: Document) -> list[str]:
     return problems
 
 
+def check_xml_order(doc: Document) -> list[str]:
+    """14. Порядок XML-элементов (регрессия Word-совместимости).
+
+    LibreOffice прощает неверный порядок детей pPr/trPr/settings, а Word
+    помечает такой документ повреждённым. Проверяются затрагиваемые
+    элементы: в pPr w:ind до w:jc; в trPr w:cantSplit до w:tblHeader;
+    в settings w:updateFields не первым ребёнком, после w:zoom/w:proofState
+    и до w:compat.
+    """
+    problems: list[str] = []
+    body = doc.element.body
+    bad_ppr = 0
+    for pPr in body.iter(qn("w:pPr")):
+        ind = pPr.find(qn("w:ind"))
+        jc = pPr.find(qn("w:jc"))
+        if ind is not None and jc is not None and list(pPr).index(ind) > list(pPr).index(jc):
+            bad_ppr += 1
+    if bad_ppr:
+        problems.append(f"w:ind после w:jc в {bad_ppr} абзацах (в pPr ind идёт раньше jc)")
+    bad_trpr = 0
+    for trPr in body.iter(qn("w:trPr")):
+        cant = trPr.find(qn("w:cantSplit"))
+        header = trPr.find(qn("w:tblHeader"))
+        if cant is not None and header is not None and list(trPr).index(cant) > list(trPr).index(header):
+            bad_trpr += 1
+    if bad_trpr:
+        problems.append(
+            f"w:cantSplit после w:tblHeader в {bad_trpr} строках таблиц"
+            " (в trPr cantSplit идёт раньше tblHeader)"
+        )
+    settings = doc.settings.element
+    children = list(settings)
+    update_fields = settings.find(qn("w:updateFields"))
+    if update_fields is None:
+        problems.append("в settings нет w:updateFields (Word не предложит обновить оглавление)")
+    else:
+        idx = children.index(update_fields)
+        if idx == 0:
+            problems.append("w:updateFields — первый ребёнок settings (недопустимый порядок)")
+        compat = settings.find(qn("w:compat"))
+        if compat is not None and idx > children.index(compat):
+            problems.append("w:updateFields стоит после w:compat")
+        for earlier in ("w:zoom", "w:proofState"):
+            node = settings.find(qn(earlier))
+            if node is not None and idx < children.index(node):
+                problems.append(f"w:updateFields стоит раньше {earlier}")
+    return problems
+
+
 def check_identifiers(doc: Document) -> list[str]:
     """12. Идентификаторы базы в тексте существуют в репозитории."""
     problems: list[str] = []
@@ -563,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
         (11, "Стиль листингов", check_listings),
         (12, "Идентификаторы базы в тексте", check_identifiers),
         (13, "Полнота листингов приложений", None),
+        (14, "Порядок XML-элементов (pPr, trPr, settings)", check_xml_order),
     ]
     failed = 0
     for num, name, fn in checks:

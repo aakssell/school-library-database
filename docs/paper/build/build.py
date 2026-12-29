@@ -20,7 +20,10 @@ import sys
 from pathlib import Path
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
+from docx.shared import Pt
+from docx.text.paragraph import Paragraph
 
 BUILD_DIR = Path(__file__).resolve().parent
 CONTENT_DIR = BUILD_DIR.parent / "content"
@@ -149,8 +152,36 @@ def _fence(text: str, language: str | None) -> str:
     return f"{backticks}{lang}\n{text}\n{backticks}\n"
 
 
-def _scenarios_body(path: Path) -> str:
-    """Текст сценариев: без шапки, заголовки — ненумерованные."""
+def _section_name(heading: str) -> str:
+    """Название таблицы из заголовка раздела сценариев.
+
+    «1. Схема базы данных — `test_schema.py` (задача 1)» ->
+    «Схема базы данных (test_schema.py)».
+    """
+    text = heading.strip().replace("`", "")
+    text = re.sub(r"^\d+\.\s*", "", text)
+    m = re.match(r"^(.*?)\s*[—–-]\s*(.*?)\s*\(задача\s*\d+\)$", text)
+    if m:
+        return f"{m.group(1)} ({m.group(2)})"
+    return text
+
+
+def _is_table_start(lines: list[str], idx: int) -> bool:
+    """Строка — заголовок таблицы (за ней строка вида |---|---|)."""
+    line = lines[idx].lstrip()
+    if not line.startswith("|"):
+        return False
+    if idx + 1 >= len(lines):
+        return False
+    return bool(re.match(r"^\|[-|:\s]+$", lines[idx + 1].strip()))
+
+
+def _scenarios_body(path: Path, letter: str) -> str:
+    """Текст сценариев: без шапки, заголовки — ненумерованные.
+
+    Над каждой таблицей вставляется подпись «Таблица <буква>.N — …»:
+    pandoc даёт ей стиль Table Caption и ставит над таблицей.
+    """
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     cut = 0
     for idx, line in enumerate(lines):
@@ -158,12 +189,27 @@ def _scenarios_body(path: Path) -> str:
             cut = idx + 1
             break
     body: list[str] = []
-    for line in lines[cut:]:
+    section = ""
+    seen_in_section = 0
+    table_no = 0
+    for idx in range(cut, len(lines)):
+        line = lines[idx]
         m = re.match(r"^(#{1,6})\s+(.*)$", line)
-        if m and "{-}" not in line:
-            body.append(f"{m.group(1)} {m.group(2)} {{-}}")
-        else:
-            body.append(line)
+        if m:
+            section = _section_name(m.group(2))
+            seen_in_section = 0
+            body.append(f"{m.group(1)} {m.group(2)} {{-}}" if "{-}" not in line else line)
+            continue
+        if _is_table_start(lines, idx):
+            table_no += 1
+            seen_in_section += 1
+            name = section or "сценарии"
+            if seen_in_section > 1:
+                name = f"{name} — часть {seen_in_section}"
+            body.append("")
+            body.append(f": Таблица {letter}.{table_no} — {name}")
+            body.append("")
+        body.append(line)
     return "\n".join(body).strip() + "\n"
 
 
@@ -187,7 +233,7 @@ def appendix_markdown() -> tuple[str, list[dict]]:
             if subtitle:
                 parts.append(f"## {subtitle} {{-}}\n")
             if mode == "scenarios":
-                parts.append(_scenarios_body(source))
+                parts.append(_scenarios_body(source, app["label"]))
                 manifest.append(
                     {"label": app["label"], "path": rel_path, "mode": "markdown"}
                 )
@@ -289,9 +335,14 @@ def _is_all_caps(text: str) -> bool:
     return bool(re.search(r"[А-ЯЁA-Z]", text)) and text == text.upper()
 
 
-def _format_headings(body) -> None:
-    """Заголовки: пробел после номера, структурные — по центру."""
-    for p in body.iter(qn("w:p")):
+def _format_headings(doc: Document) -> None:
+    """Заголовки: пробел после номера, структурные — по центру.
+
+    Выравнивание и отступ задаются публичным API python-docx:
+    оно вставляет w:ind и w:jc в порядке схемы CT_PPr (ind раньше jc),
+    в отличие от ручного добавления элементов.
+    """
+    for p in doc.element.body.iter(qn("w:p")):
         sid = para_style(p)
         if sid not in ("Heading1", "Heading2", "Heading3"):
             continue
@@ -305,21 +356,17 @@ def _format_headings(body) -> None:
         # Структурные элементы — по центру, без отступа первой строки.
         text = para_text(p).strip()
         if sid == "Heading1" and _is_all_caps(text):
-            pPr = p.get_or_add_pPr()
-            jc = pPr.find(qn("w:jc"))
-            if jc is None:
-                jc = pPr.makeelement(qn("w:jc"), {})
-                pPr.append(jc)
-            jc.set(qn("w:val"), "center")
-            ind = pPr.find(qn("w:ind"))
-            if ind is None:
-                ind = pPr.makeelement(qn("w:ind"), {})
-                pPr.append(ind)
-            ind.set(qn("w:firstLine"), "0")
+            para = Paragraph(p, doc)
+            para.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            para.paragraph_format.first_line_indent = Pt(0)
 
 
 def _fix_tables(body) -> None:
-    """Строки таблиц данных не переносятся между страницами."""
+    """Строки таблиц данных не переносятся между страницами.
+
+    cantSplit вставляется в начало trPr: по схеме CT_TrPr он идёт
+    раньше pandoc'овского tblHeader (повтор шапки).
+    """
     for tbl in body.iter(qn("w:tbl")):
         tblPr = tbl.find(qn("w:tblPr"))
         if tblPr is None:
@@ -333,7 +380,7 @@ def _fix_tables(body) -> None:
                 trPr = row.makeelement(qn("w:trPr"), {})
                 row.insert(0, trPr)
             if trPr.find(qn("w:cantSplit")) is None:
-                trPr.append(trPr.makeelement(qn("w:cantSplit"), {}))
+                trPr.insert(0, trPr.makeelement(qn("w:cantSplit"), {}))
 
 
 def _strip_listing_char_style(body) -> None:
@@ -363,7 +410,7 @@ def postprocess(docx_in: Path, docx_out: Path) -> None:
     body = doc.element.body
     _check_footer(doc)
     _move_toc_after_title(body)
-    _format_headings(body)
+    _format_headings(doc)
     _fix_tables(body)
     _strip_listing_char_style(body)
     cp = doc.core_properties
