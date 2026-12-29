@@ -5,7 +5,8 @@
 А, Б, В и Д из файлов репозитория и включение рукописного приложения Г
 (content/90_appendix_guide.md), два прогона pandoc (второй — с числами
 о самой записке), постобработка python-docx: перенос оглавления после
-титульного листа, центрирование заголовков структурных элементов,
+титульного листа, заглушка оглавления (кэшированные названия разделов
+в поле TOC), центрирование заголовков структурных элементов,
 номер и пробел в заголовках глав, запрет разрыва строк таблиц, пробел
 вместо табуляции после номеров списков, метаданные.
 Запуск из корня проекта:
@@ -24,6 +25,7 @@ from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
+from docx.oxml.parser import OxmlElement
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
@@ -402,6 +404,85 @@ def _move_toc_after_title(body) -> None:
     title_break.addnext(sdt)
 
 
+def _toc_entry_paragraph(level: int, text: str):
+    """Абзац записи оглавления со стилем TOC<level>."""
+    p = OxmlElement("w:p")
+    pPr = OxmlElement("w:pPr")
+    pStyle = OxmlElement("w:pStyle")
+    pStyle.set(qn("w:val"), f"TOC{level}")
+    pPr.append(pStyle)
+    p.append(pPr)
+    run = OxmlElement("w:r")
+    t = OxmlElement("w:t")
+    t.set(qn("xml:space"), "preserve")
+    t.text = text
+    run.append(t)
+    p.append(run)
+    return p
+
+
+def _toc_end_paragraph():
+    """Абзац с завершающим fldChar поля оглавления."""
+    p = OxmlElement("w:p")
+    run = OxmlElement("w:r")
+    fld = OxmlElement("w:fldChar")
+    fld.set(qn("w:fldCharType"), "end")
+    run.append(fld)
+    p.append(run)
+    return p
+
+
+def _inject_toc_placeholder(body) -> None:
+    """Заглушка оглавления: кэшированные названия разделов в поле TOC.
+
+    Pandoc оставляет поле оглавления пустым, а LibreOffice при
+    конвертации поля не пересчитывает — в рендере оглавление занимало
+    одну страницу с одним заголовком. Кэшированный результат поля
+    (названия разделов тех же уровней, что собирает Word: 1–3)
+    занимает место будущего оглавления: после «Ссылки → Обновить
+    таблицу» Word заменяет его полным списком с номерами страниц,
+    объём оглавления не меняется.
+    """
+    sdt = _toc_sdt(body)
+    if sdt is None:
+        fail("в документе нет блока оглавления")
+    sdt_content = sdt.find(qn("w:sdtContent"))
+    if sdt_content is None:
+        fail("у блока оглавления нет sdtContent")
+    field_p = None
+    end_fc = None
+    for p in sdt_content.findall(qn("w:p")):
+        for fc in p.iter(qn("w:fldChar")):
+            if fc.get(qn("w:fldCharType")) == "begin" and field_p is None:
+                field_p = p
+            if fc.get(qn("w:fldCharType")) == "end":
+                end_fc = fc
+    if field_p is None or end_fc is None:
+        fail("в блоке оглавления нет поля TOC (begin/end)")
+    # Разделить поле: конец выносится в отдельный абзац после записей.
+    end_run = end_fc.getparent()
+    end_run.remove(end_fc)
+    entries: list[tuple[int, str]] = []
+    for p in body.iter(qn("w:p")):
+        sid = para_style(p)
+        if sid not in ("Heading1", "Heading2", "Heading3"):
+            continue
+        # Табуляцию после номера раздела заменяет пробел — как в самих
+        # заголовках (_format_headings).
+        text = re.sub(r"\t+", " ", para_text(p)).strip()
+        if not text:
+            continue
+        entries.append((("Heading1", "Heading2", "Heading3").index(sid) + 1, text))
+    if not entries:
+        fail("в документе нет заголовков для заглушки оглавления")
+    anchor = field_p
+    for level, text in entries:
+        entry_p = _toc_entry_paragraph(level, text)
+        anchor.addnext(entry_p)
+        anchor = entry_p
+    anchor.addnext(_toc_end_paragraph())
+
+
 def _is_all_caps(text: str) -> bool:
     """Заголовок структурного элемента: только прописные буквы и цифры."""
     return bool(re.search(r"[А-ЯЁA-Z]", text)) and text == text.upper()
@@ -510,6 +591,7 @@ def postprocess(docx_in: Path, docx_out: Path) -> None:
     body = doc.element.body
     _check_footer(doc)
     _move_toc_after_title(body)
+    _inject_toc_placeholder(body)
     _format_headings(doc)
     _fix_tables(body)
     _strip_listing_char_style(body)

@@ -112,11 +112,33 @@ def _page_text(pdf: Path) -> list[str]:
 
 
 def find_heading_page(pages: list[str], heading: str) -> int | None:
-    """Первая страница, где заголовок стоит отдельной строкой."""
+    """Страница, где заголовок — первая непустая строка.
+
+    Заголовки структурных элементов и глав начинаются с новой страницы,
+    поэтому настоящий заголовок всегда открывает страницу. Строка с тем
+    же текстом внутри оглавления первой строкой страницы не бывает:
+    страницу оглавления открывает «СОДЕРЖАНИЕ» либо запись более
+    раннего раздела.
+    """
     for idx, page in enumerate(pages, start=1):
-        for line in page.splitlines():
-            if line.strip() == heading:
-                return idx
+        lines = [line for line in page.splitlines() if line.strip()]
+        if lines and lines[0].strip() == heading:
+            return idx
+    return None
+
+
+def find_appendix_page(pages: list[str], heading: str) -> int | None:
+    """Страница приложения: заголовок открывает её, следом — статус.
+
+    «ПРИЛОЖЕНИЕ А» встречается и в оглавлении; настоящая шапка
+    приложения узнаётся по строке статуса «(обязательное)» или
+    «(справочное)» сразу после заголовка.
+    """
+    status = re.compile(r"^\((обязательное|справочное)\)$")
+    for idx, page in enumerate(pages, start=1):
+        lines = [line.strip() for line in page.splitlines() if line.strip()]
+        if len(lines) >= 2 and lines[0] == heading and status.match(lines[1]):
+            return idx
     return None
 
 
@@ -147,7 +169,7 @@ def main() -> int:
     pages = page_count()
     text_pages = _page_text(PDF)
     intro = find_heading_page(text_pages, MAIN_START)
-    appendix = find_heading_page(text_pages, APPENDIX_START)
+    appendix = find_appendix_page(text_pages, APPENDIX_START)
     pngs = make_page_pngs()
     print(f"Страниц в PDF: {pages}")
     if intro is None:

@@ -51,7 +51,9 @@ TABLE_CAPTION = re.compile(r"^\s{0,3}Таблица В\.(\d+)\s*[—–-]")
 # Строка-номер страницы в нижнем колонтитуле pdftotext.
 FOOTER_NUMBER = re.compile(r"^\s*\d{1,3}\s*$")
 APPENDIX_HEADING = re.compile(r"^\s*ПРИЛОЖЕНИЕ ([А-Я])\s*$")
+APPENDIX_STATUS = re.compile(r"^\((обязательное|справочное)\)$")
 TABLE_SEPARATOR = re.compile(r"^\|[-|:\s]+$")
+MAIN_START = "ВВЕДЕНИЕ"
 
 
 def _fail(message: str) -> None:
@@ -99,30 +101,49 @@ def _whole_line_pages(pages: list[str], line: str, first: int, last: int) -> int
     )
 
 
-def find_appendix_pages(pages: list[str]) -> tuple[dict[str, int], list[str]]:
+def find_main_start(pages: list[str]) -> int | None:
+    """Страница, где основной текст открывается заголовком ВВЕДЕНИЕ.
+
+    Заголовки структурных элементов начинают страницу; строка
+    «ВВЕДЕНИЕ» внутри оглавления первой строкой страницы не бывает.
+    """
+    for idx, page in enumerate(pages, start=1):
+        lines = [line for line in page.splitlines() if line.strip()]
+        if lines and lines[0].strip() == MAIN_START:
+            return idx
+    return None
+
+
+def find_appendix_pages(
+    pages: list[str], first_page: int = 1
+) -> tuple[dict[str, int], list[str]]:
     """Страница начала каждого приложения и список нарушений.
 
-    Заголовок «ПРИЛОЖЕНИЕ X» ищется отдельной строкой; каждое
-    приложение обязано начинаться с новой страницы — заголовок
-    должен быть первой непустой строкой своей страницы.
+    Настоящая шапка приложения открывает страницу: первая непустая
+    строка — «ПРИЛОЖЕНИЕ X», вторая — статус «(обязательное)» или
+    «(справочное)». Страницы оглавления (до первого «ВВЕДЕНИЕ»)
+    пропускаются: заглушка оглавления содержит те же строки без
+    статуса.
     """
     starts: dict[str, int] = {}
     problems: list[str] = []
     for page_no, page in enumerate(pages, start=1):
-        lines = _nonempty_lines(page)
+        if page_no < first_page:
+            continue
+        lines = [line.strip() for line in _nonempty_lines(page)]
         if not lines:
             continue
-        for line in lines:
-            m = APPENDIX_HEADING.match(line)
-            if m and m.group(1) not in starts:
-                label = m.group(1)
-                starts[label] = page_no
-                if line.strip() != lines[0].strip():
-                    problems.append(
-                        f"«ПРИЛОЖЕНИЕ {label}» (страница {page_no}) не первая"
-                        f" строка страницы — перед заголовком «{lines[0].strip()[:40]}…»"
-                    )
-                break
+        m = APPENDIX_HEADING.match(lines[0])
+        if not m or m.group(1) in starts:
+            continue
+        label = m.group(1)
+        if len(lines) > 1 and APPENDIX_STATUS.match(lines[1]):
+            starts[label] = page_no
+            continue
+        problems.append(
+            f"«ПРИЛОЖЕНИЕ {label}» (страница {page_no}) открывает страницу,"
+            f" но следом нет строки статуса — «{lines[1][:40] if len(lines) > 1 else ''}…»"
+        )
     return starts, problems
 
 
@@ -338,7 +359,11 @@ def main(argv: list[str] | None = None) -> int:
         pages = pages[:-1]
     print(f"PDF: {pdf}")
     print(f"Страниц: {len(pages)}")
-    starts, problems = find_appendix_pages(pages)
+    main_start = find_main_start(pages)
+    if main_start is None:
+        _fail("в PDF не найден заголовок «ВВЕДЕНИЕ» (первая строка страницы)")
+    print(f"Основной текст ({MAIN_START}): страница {main_start}")
+    starts, problems = find_appendix_pages(pages, first_page=main_start)
     if not starts:
         _fail("в PDF не найдено ни одного заголовка «ПРИЛОЖЕНИЕ X»")
     order = sorted(starts, key=lambda label: starts[label])
