@@ -9,3 +9,9 @@
 4. ГОСТ 7.32-2017. Система стандартов по информации, библиотечному и издательскому делу. Отчет о научно-исследовательской работе. Структура и правила оформления : межгосударственный стандарт : введён 2018-07-01. — Текст : электронный // Электронный фонд правовых и нормативно-технических документов «Кодекс» : [сайт]. — URL: https://docs.cntd.ru/document/1200157208 (дата обращения: 29.12.2026).
 
 5. MySQL 8.4 Reference Manual. — Текст : электронный // Oracle Corporation : [сайт]. — URL: https://dev.mysql.com/doc/refman/8.4/en/ (дата обращения: 29.12.2026).
+
+6. PostgreSQL 19 Documentation. — Текст : электронный // PostgreSQL Global Development Group : [сайт]. — URL: https://www.postgresql.org/docs/ (дата обращения: 29.12.2026).
+
+7. SQLite Documentation. — Текст : электронный // SQLite : [сайт]. — URL: https://www.sqlite.org/docs.html (дата обращения: 29.12.2026).
+
+8. pg_cron : Job Scheduler for PostgreSQL. — Текст : электронный // GitHub : [сайт]. — URL: https://github.com/cybertec-postgresql/pg_cron (дата обращения: 29.12.2026).
