@@ -44,15 +44,20 @@ def _fail(message: str) -> None:
 
 
 def _libreoffice_script() -> Path:
-    """Скрипт запуска LibreOffice из навыка documents:docx (или его копии).
+    """Скрипт запуска LibreOffice из навыка documents:docx.
 
     Путь в кэше плагинов: <плагин>/<версия>/scripts/zcode_libreoffice.py.
+    Выбор закреплён за плагином documents: одинаковые скрипты лежат и в
+    других плагинах (например spreadsheets), и молчаливый выбор «последней
+    копии» менялся бы при обновлении любого из них.
     """
-    scripts = sorted(PLUGINS_CACHE.glob("*/*/scripts/zcode_libreoffice.py"))
+    scripts = sorted(
+        PLUGINS_CACHE.glob("documents/*/scripts/zcode_libreoffice.py")
+    )
     scripts = [p for p in scripts if p.is_file()]
     if not scripts:
         _fail(
-            f"не найден zcode_libreoffice.py в {PLUGINS_CACHE}"
+            f"не найден zcode_libreoffice.py плагина documents в {PLUGINS_CACHE}"
             " — проверьте установку навыка documents:docx"
         )
     return scripts[-1]
