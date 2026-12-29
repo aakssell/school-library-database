@@ -1,7 +1,9 @@
 # Автор: Кошелева Екатерина
-"""Проверки структуры и оформления собранной записки: 13 проверок плана,
-регрессионная проверка 14 (порядок XML-элементов), проверка 15 (длинные
-строки листингов) и проверка 16 (шапки приложений).
+"""Проверки структуры и оформления собранной записки: 13 проверок плана
+(в проверке 6 — и сверка порядка первого упоминания источников:
+порядок появления [N] в тексте обязан быть 1, 2, 3, …), регрессионная
+проверка 14 (порядок XML-элементов), проверка 15 (длинные строки
+листингов) и проверка 16 (шапки приложений).
 
 Запуск из корня проекта:
     .venv\\Scripts\\python.exe docs\\paper\\build\\check_docx.py [файл.docx]
@@ -368,8 +370,24 @@ def _tables_without_caption(doc: Document) -> list[str]:
     return problems
 
 
+def _citation_numbers(text: str) -> list[int]:
+    """Номера источников в цитатах [N], [N, M], [N, с. 40] по порядку.
+
+    Квадратные скобки в листингах уже исключены вызывающим кодом
+    (стиль Source Code). Внутри скобок учитываются все числа-номера
+    через запятую; часть «с. 40» (страница) номером не считается.
+    """
+    numbers: list[int] = []
+    for body in re.findall(r"\[([^\[\]]+)\]", text):
+        for part in body.split(","):
+            part = part.strip()
+            if re.fullmatch(r"\d+", part):
+                numbers.append(int(part))
+    return numbers
+
+
 def check_sources(doc: Document) -> list[str]:
-    """6. Ссылки на источники и полнота списка."""
+    """6. Ссылки на источники: полнота, диапазон, порядок упоминания."""
     problems: list[str] = []
     paragraphs = all_paragraphs(doc)
     head_idx = None
@@ -402,10 +420,7 @@ def check_sources(doc: Document) -> list[str]:
         para_text(p) for p in paragraphs[:head_idx]
         if para_style(p) != "SourceCode"
     )
-    cited = [
-        int(num)
-        for num in re.findall(r"\[\s*(\d+)[^\]]*\]", before_sources)
-    ]
+    cited = _citation_numbers(before_sources)
     total = len(items)
     for num in cited:
         if num < 1 or num > total:
@@ -413,6 +428,16 @@ def check_sources(doc: Document) -> list[str]:
     for i in range(1, total + 1):
         if i not in cited:
             problems.append(f"источник {i} ни разу не процитирован")
+    # Порядок первого упоминания обязан быть сквозным: 1, 2, 3, …
+    first_mentions: list[int] = []
+    for num in cited:
+        if num not in first_mentions:
+            first_mentions.append(num)
+    if first_mentions != list(range(1, len(first_mentions) + 1)):
+        problems.append(
+            "порядок первого упоминания источников не сквозной:"
+            f" {first_mentions} (ожидается 1, 2, 3, …)"
+        )
     return problems
 
 

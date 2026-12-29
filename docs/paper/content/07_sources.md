@@ -8,10 +8,26 @@
 
 4. ГОСТ 7.32-2017. Система стандартов по информации, библиотечному и издательскому делу. Отчет о научно-исследовательской работе. Структура и правила оформления : межгосударственный стандарт : введён 2018-07-01. — Текст : электронный // Электронный фонд правовых и нормативно-технических документов «Кодекс» : [сайт]. — URL: https://docs.cntd.ru/document/1200157208 (дата обращения: 29.12.2026).
 
-5. MySQL 8.4 Reference Manual. — Текст : электронный // Oracle Corporation : [сайт]. — URL: https://dev.mysql.com/doc/refman/8.4/en/ (дата обращения: 29.12.2026).
+5. ГОСТ Р 7.0.100-2018. Система стандартов по информации, библиотечному и издательскому делу. Библиографическая запись. Библиографическое описание. Общие требования и правила составления : национальный стандарт Российской Федерации : введён 2019-07-01. — Текст : электронный // Электронный фонд правовых и нормативно-технических документов «Кодекс» : [сайт]. — URL: https://docs.cntd.ru/document/1200161674 (дата обращения: 29.12.2026).
 
-6. PostgreSQL 19 Documentation. — Текст : электронный // PostgreSQL Global Development Group : [сайт]. — URL: https://www.postgresql.org/docs/ (дата обращения: 29.12.2026).
+6. MySQL 8.4 Reference Manual. — Текст : электронный // Oracle Corporation : [сайт]. — URL: https://dev.mysql.com/doc/refman/8.4/en/ (дата обращения: 29.12.2026).
 
-7. SQLite Documentation. — Текст : электронный // SQLite : [сайт]. — URL: https://www.sqlite.org/docs.html (дата обращения: 29.12.2026).
+7. PostgreSQL 19 Documentation. — Текст : электронный // PostgreSQL Global Development Group : [сайт]. — URL: https://www.postgresql.org/docs/ (дата обращения: 29.12.2026).
 
-8. pg_cron : Job Scheduler for PostgreSQL. — Текст : электронный // GitHub : [сайт]. — URL: https://github.com/cybertec-postgresql/pg_cron (дата обращения: 29.12.2026).
+8. SQLite Documentation. — Текст : электронный // SQLite : [сайт]. — URL: https://www.sqlite.org/docs.html (дата обращения: 29.12.2026).
+
+9. pg_cron : Job Scheduler for PostgreSQL. — Текст : электронный // GitHub : [сайт]. — URL: https://github.com/cybertec-postgresql/pg_cron (дата обращения: 29.12.2026).
+
+10. Хомоненко, А. Д. Базы данных : учебник для высших учебных заведений / А. Д. Хомоненко, В. М. Цыганков, М. Г. Мальцев ; под ред. А. Д. Хомоненко. — 5-е изд., доп. — Москва : Бином-Пресс ; Санкт-Петербург : Корона принт, 2006. — 736 с. — ISBN 5-7931-0346-5. — Текст : непосредственный.
+
+11. Python 3.12 documentation. — Текст : электронный // Python Software Foundation : [сайт]. — URL: https://docs.python.org/3.12/ (дата обращения: 29.12.2026).
+
+12. Flask 3.1.x documentation. — Текст : электронный // Pallets Projects : [сайт]. — URL: https://flask.palletsprojects.com/en/stable/ (дата обращения: 29.12.2026).
+
+13. Jinja 3.1.x documentation. — Текст : электронный // Pallets Projects : [сайт]. — URL: https://jinja.palletsprojects.com/ (дата обращения: 29.12.2026).
+
+14. MySQL Connector/Python Developer Guide. — Текст : электронный // Oracle Corporation : [сайт]. — URL: https://dev.mysql.com/doc/connector-python/en/ (дата обращения: 29.12.2026).
+
+15. cryptography documentation. — Текст : электронный // Python Cryptographic Authority (pyca) : [сайт]. — URL: https://cryptography.io/en/latest/ (дата обращения: 29.12.2026).
+
+16. Werkzeug 3.1.x documentation. — Текст : электронный // Pallets Projects : [сайт]. — URL: https://werkzeug.palletsprojects.com/ (дата обращения: 29.12.2026).

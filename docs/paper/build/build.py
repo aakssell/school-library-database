@@ -5,7 +5,8 @@
 А, Б, В и Д из файлов репозитория, два прогона pandoc (второй — с числами
 о самой записке), постобработка python-docx: перенос оглавления после
 титульного листа, центрирование заголовков структурных элементов,
-номер и пробел в заголовках глав, запрет разрыва строк таблиц, метаданные.
+номер и пробел в заголовках глав, запрет разрыва строк таблиц, пробел
+вместо табуляции после номеров списков, метаданные.
 Запуск из корня проекта:
     .venv\\Scripts\\python.exe docs\\paper\\build\\build.py
 """
@@ -398,6 +399,34 @@ def _strip_listing_char_style(body) -> None:
                 rPr.remove(rStyle)
 
 
+def _fix_list_numbering(doc: Document) -> None:
+    """Пробел вместо табуляции после номера нумерованного списка.
+
+    Табуляция (w:suff="tab" по умолчанию у pandoc) стоит на позиции отступа
+    hanging=360; двузначный номер («10.») шире этого отступа, табуляция
+    схлопывается, и номер слипается с текстом («10.Хомоненко»). Элемент
+    w:suff w:val="space" ставит после номера пробел — зазор гарантирован
+    при любой ширине номера. Элемент вставляется перед w:lvlText: по схеме
+    CT_Lvl w:suff идёт после w:numFmt и до w:lvlText. Часть numbering.xml —
+    XmlPart: правится её живое дерево элементов (part._element).
+    """
+    for part in doc.part.package.iter_parts():
+        if str(part.partname) != "/word/numbering.xml":
+            continue
+        for lvl in part._element.iter(qn("w:lvl")):
+            num_fmt = lvl.find(qn("w:numFmt"))
+            lvl_text = lvl.find(qn("w:lvlText"))
+            if num_fmt is None or lvl_text is None:
+                continue
+            if num_fmt.get(qn("w:val")) != "decimal":
+                continue
+            if lvl.find(qn("w:suff")) is not None:
+                continue
+            suff = lvl.makeelement(qn("w:suff"), {qn("w:val"): "space"})
+            lvl.insert(list(lvl).index(lvl_text), suff)
+        return
+
+
 def _check_footer(doc: Document) -> None:
     """Убедиться, что колонтитул с номером страницы попал в сборку."""
     xml = doc.element.body.xml
@@ -417,6 +446,7 @@ def postprocess(docx_in: Path, docx_out: Path) -> None:
     _format_headings(doc)
     _fix_tables(body)
     _strip_listing_char_style(body)
+    _fix_list_numbering(doc)
     cp = doc.core_properties
     cp.author = AUTHOR
     cp.title = WORK_TITLE
