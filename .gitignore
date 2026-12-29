@@ -39,6 +39,9 @@ docs/paper/build/reference.docx
 docs/paper/build/facts.json
 docs/paper/build/out/
 
+# Вывод прогона тестов базы (итоги подставляет facts.py --db-log)
+build-out-db.txt
+
 # Системные файлы
 Thumbs.db
 Desktop.ini

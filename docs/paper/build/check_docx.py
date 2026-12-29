@@ -394,8 +394,12 @@ def check_sources(doc: Document) -> list[str]:
             problems.append(f"строка вне нумерованного списка источников: {text[:50]}…")
     if not items:
         problems.append("список источников пуст")
+    # Ссылки ищутся только в тексте: в листингах (стиль Source Code)
+    # квадратные скобки — часть кода, например регулярное выражение
+    # '^[0-9]{13}$' в листинге схемы, а не ссылка на источник.
     before_sources = "\n".join(
         para_text(p) for p in paragraphs[:head_idx]
+        if para_style(p) != "SourceCode"
     )
     cited = [
         int(num)
