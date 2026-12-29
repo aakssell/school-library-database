@@ -2,7 +2,8 @@
 """Сборка записки: Markdown -> pandoc -> DOCX (docs/coursework/… .docx).
 
 Порядок работы: подстановка чисел из facts.json, генерация приложений
-А, Б, В и Д из файлов репозитория, два прогона pandoc (второй — с числами
+А, Б, В и Д из файлов репозитория и включение рукописного приложения Г
+(content/90_appendix_guide.md), два прогона pandoc (второй — с числами
 о самой записке), постобработка python-docx: перенос оглавления после
 титульного листа, центрирование заголовков структурных элементов,
 номер и пробел в заголовках глав, запрет разрыва строк таблиц, пробел
@@ -46,7 +47,10 @@ DOC_FACTS_KEYS = ("chapters", "figures", "tables", "appendices")
 
 # Приложения, собираемые из файлов репозитория. mode: listing — файл
 # входит как листинг; scenarios — файл входит как текст (заголовки
-# переводятся в ненумерованные, шапка заменяется заголовком приложения).
+# переводятся в ненумерованные, шапка заменяется заголовком приложения);
+# guide — рукописное приложение (файл из content/, шапка срезается,
+# заголовки переводятся в ненумерованные; подзаголовок не вставляется —
+# его задаёт сам файл, первый раздел, и манифест сверяет его наличие).
 APPENDICES = [
     {
         "label": "А", "status": "обязательное",
@@ -68,6 +72,17 @@ APPENDICES = [
         "files": [("docs/test-scenarios.md", None, "scenarios")],
     },
     {
+        "label": "Г", "status": "справочное",
+        "title": "Руководство пользователя веб-приложения",
+        "files": [
+            (
+                "docs/paper/content/90_appendix_guide.md",
+                "Г.1 Назначение и возможности",
+                "guide",
+            ),
+        ],
+    },
+    {
         "label": "Д", "status": "справочное",
         "title": "Листинги ключевых модулей приложения",
         "files": [
@@ -79,6 +94,7 @@ APPENDICES = [
 ]
 
 # Сценарии: строки-преголовки файла, которые заменяет шапка приложения.
+# Рукописные приложения срезают шапку по той же строке.
 SCENARIOS_PREAMBLE_END = "Автор: Кошелева Екатерина"
 
 
@@ -130,9 +146,27 @@ def substitute(text: str, facts: dict, doc_facts: dict) -> str:
     return LABEL.sub(_replace, text)
 
 
+def _guide_sources() -> set[Path]:
+    """Рукописные файлы приложений (mode guide), лежащие в content/.
+
+    Это не главы: их включает appendix_markdown() вместе с шапкой
+    «ПРИЛОЖЕНИЕ …», поэтому из списка глав они исключаются.
+    """
+    return {
+        (ROOT / rel).resolve()
+        for app in APPENDICES
+        for rel, _, mode in app["files"]
+        if mode == "guide"
+    }
+
+
 def read_inputs() -> list[Path]:
     """Файлы глав в порядке имён (00_title.xml читается отдельно)."""
-    files = sorted(CONTENT_DIR.glob("*.md"))
+    guide_sources = _guide_sources()
+    files = sorted(
+        p for p in CONTENT_DIR.glob("*.md")
+        if p.resolve() not in guide_sources
+    )
     if not files:
         fail(f"в {CONTENT_DIR} нет файлов глав (.md)")
     if not TITLE_XML.is_file():
@@ -175,6 +209,33 @@ def _is_table_start(lines: list[str], idx: int) -> bool:
     if idx + 1 >= len(lines):
         return False
     return bool(re.match(r"^\|[-|:\s]+$", lines[idx + 1].strip()))
+
+
+def _guide_body(path: Path) -> str:
+    """Текст рукописного приложения: без шапки, заголовки ненумерованные.
+
+    Шапка файла (до строки SCENARIOS_PREAMBLE_END) срезается — название
+    приложения задаёт сборка. Заголовки разделов получают атрибут {-},
+    чтобы pandoc не нумеровал их: номера «Г.1», «Г.2» уже в тексте.
+    Остальной markdown (подписи таблиц, рисунки, блоки команд) входит
+    как написан.
+    """
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    cut = 0
+    for idx, line in enumerate(lines):
+        if line.strip() == SCENARIOS_PREAMBLE_END:
+            cut = idx + 1
+            break
+    body: list[str] = []
+    for line in lines[cut:]:
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m:
+            body.append(
+                f"{m.group(1)} {m.group(2)} {{-}}" if "{-}" not in line else line
+            )
+            continue
+        body.append(line)
+    return "\n".join(body).strip() + "\n"
 
 
 def _scenarios_body(path: Path, letter: str) -> str:
@@ -231,7 +292,10 @@ def appendix_markdown() -> tuple[str, list[dict]]:
             if not source.is_file():
                 fail(f"файл приложения {app['label']} не найден: {source}")
             text = source.read_text(encoding="utf-8", errors="replace").rstrip("\n")
-            if subtitle:
+            # Руководство (mode guide) подзаголовок не вставляет:
+            # первый раздел «Г.1 …» задан самим файлом и сверяется
+            # проверкой 16 по манифесту.
+            if subtitle and mode != "guide":
                 parts.append(f"## {subtitle} {{-}}\n")
             entry = {
                 "label": app["label"],
@@ -243,6 +307,9 @@ def appendix_markdown() -> tuple[str, list[dict]]:
             }
             if mode == "scenarios":
                 parts.append(_scenarios_body(source, app["label"]))
+                manifest.append({**entry, "mode": "markdown"})
+            elif mode == "guide":
+                parts.append(_guide_body(source))
                 manifest.append({**entry, "mode": "markdown"})
             else:
                 language = "sql" if source.suffix == ".sql" else "python"
