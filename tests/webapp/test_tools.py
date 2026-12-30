@@ -151,8 +151,18 @@ def _check_add_staff_rejections(root, s) -> None:
         except ValueError:
             ok = True
         dblib.check(label, ok, 'ошибки нет')
+    # Короткий пароль приложения — ValueError (единая политика 8–128,
+    # B7 внешнего ревью).
+    try:
+        staff.add_staff(root, s, 't_probe_c', 'librarian', 2, 'pw-123')
+        short_ok = False
+    except ValueError:
+        short_ok = True
+    dblib.check('add_staff: пароль короче 8 знаков — ValueError',
+                short_ok, 'ошибки нет')
     probe_rows = (_root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_a',))
-                  + _root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_b',)))
+                  + _root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_b',))
+                  + _root.root_rows(root, SQL_USER_BY_LOGIN, ('t_probe_c',)))
     dblib.check('add_staff: отклонённые вызовы не создают строк', not probe_rows,
                 'созданы лишние строки')
 
@@ -304,9 +314,12 @@ def _check_repair_roles(root, s) -> None:
                 all(ROLE_READER not in line[0] for line in grants),
                 repr(grants))
     granted = staff.repair_roles(root, s)
-    dblib.check('repair_roles: выданы роли пяти учётным записям стенда '
-                '(четыре сотрудника и общая)',
-                granted == 5, str(granted))
+    # Ровно 5 — только на чистом стенде. Если запускался setup.py demo,
+    # учётные записи staff_1–staff_4 (MySQL) существуют и repair выдаёт
+    # роли и им: строки app_user с ними есть всегда (db/02_seed.sql).
+    dblib.check('repair_roles: выданы роли хотя бы пяти учётным записям '
+                'стенда (четыре сотрудника и общая)',
+                granted >= 5, str(granted))
     grants = dblib.query(f"SHOW GRANTS FOR '{s.app_reader_user}'@'127.0.0.1'")
     dblib.check('repair: роль r_reader общей записи восстановлена',
                 any(ROLE_READER in line[0] for line in grants),

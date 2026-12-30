@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from cryptography.fernet import Fernet
 from flask import Blueprint, Flask
@@ -11,6 +12,7 @@ from werkzeug.test import TestResponse
 
 import dblib
 import weblib
+from webapp import auth as auth_module
 from webapp.auth import role_required
 
 SQL_SET_READER_STATUS = "UPDATE reader SET status = %s WHERE id = %s"
@@ -38,6 +40,8 @@ TEXT_LOGIN_TAKEN = 'Такой логин уже занят'
 TEXT_LOGIN_TOO_LONG = 'Логин — не более 50 знаков'
 TEXT_PASSWORD_TOO_LONG = 'Пароль — не более 128 знаков'
 TEXT_INTERNAL_ERROR = 'Внутренняя ошибка сервера'
+TEXT_TOO_MANY_ATTEMPTS = 'Слишком много попыток'
+TEXT_TOO_LARGE = 'Слишком большие данные'
 
 
 def _probe(app: Flask) -> None:
@@ -189,6 +193,40 @@ def run(ctx: dict) -> None:
                 and _has_text(response, TEXT_USER_BLOCKED),
                 f'код {response.status_code}')
     weblib.root_exec(SQL_SET_APP_USER_BLOCKED, (0, 105))
+
+    # 6бис. Блокировка во время активной сессии закрывает её сразу
+    # (B1 внешнего ревью): сессия не живёт дальше блокировки.
+    weblib.login(client, ctx, 't_reader1')
+    weblib.root_exec(SQL_SET_APP_USER_BLOCKED, (1, 105))
+    response = client.get('/my/loans')
+    dblib.check('сессия: блокировка учётной записи закрывает открытую сессию',
+                response.status_code == 302
+                and _location(response).endswith('/login'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    with client.session_transaction() as sess:
+        dblib.check('сессия: после блокировки uid в сессии нет',
+                    'uid' not in sess, repr(sess))
+    weblib.root_exec(SQL_SET_APP_USER_BLOCKED, (0, 105))
+
+    # 6тер. Блокировка билета во время активной сессии — то же самое.
+    weblib.login(client, ctx, 't_reader1')
+    weblib.root_exec(SQL_SET_READER_STATUS, ('blocked', 1))
+    response = client.get('/my/loans')
+    dblib.check('сессия: блокировка билета закрывает открытую сессию',
+                response.status_code == 302
+                and _location(response).endswith('/login'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    weblib.root_exec(SQL_SET_READER_STATUS, ('active', 1))
+
+    # 6кварт. Блокировка учётной записи сотрудника закрывает его сессию.
+    weblib.login(client, ctx, 't_librarian2')
+    weblib.root_exec(SQL_SET_APP_USER_BLOCKED, (1, 101))
+    response = client.get('/librarian/copies')
+    dblib.check('сессия: блокировка сотрудника закрывает открытую сессию',
+                response.status_code == 302
+                and _location(response).endswith('/login'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    weblib.root_exec(SQL_SET_APP_USER_BLOCKED, (0, 101))
 
     # 7. Вход сотрудников — на домашние страницы ролей
     response = weblib.login(client, ctx, 't_librarian2')
@@ -408,4 +446,69 @@ def run(ctx: dict) -> None:
     dblib.check('вход: пароль из 129 знаков — 200 и фраза отказа',
                 response.status_code == 200
                 and _has_text(response, TEXT_LOGIN_FAIL),
+                f'код {response.status_code}')
+
+    # 17. Ограничение частоты входа (R1 внешнего ревью): порог неудачных
+    # попыток одного логина с одного адреса — вход временно закрыт.
+    flood_login = 'несуществующий-логин-проверки'
+    for _ in range(auth_module._LOGIN_FAIL_LIMIT):
+        client.post('/login', data={
+            'login': flood_login, 'password': 'неверный-пароль',
+            'csrf_token': weblib.csrf_token(client)})
+    response = client.post('/login', data={
+        'login': flood_login, 'password': 'неверный-пароль',
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('вход: попытка за порогом — 429 с русским текстом',
+                response.status_code == 429
+                and _has_text(response, TEXT_TOO_MANY_ATTEMPTS),
+                f'код {response.status_code}')
+    # Счётчик парный «логин — адрес»: соседний логин не задет.
+    response = weblib.login(client, ctx, 't_reader1')
+    dblib.check('вход: соседний логин не задет ограничением частоты',
+                response.status_code == 302
+                and _location(response).endswith('/my/loans'),
+                f'код {response.status_code}, адрес {_location(response)}')
+
+    # 18. Ограничение частоты регистрации (R1): счётчик заполнен напрямую —
+    # двадцать реальных запросов не нужны; проверяется срабатывание и сброс.
+    auth_module._REGISTER_ATTEMPTS['127.0.0.1'] = (
+        [time.monotonic()] * auth_module._REGISTER_LIMIT)
+    response = client.post('/register', data={
+        'last_name': 'Частикова', 'first_name': 'Ксения',
+        'library_id': '3', 'login': 'rate_probe_login',
+        'password': ctx['app_password'],
+        'password_confirm': ctx['app_password'],
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('регистрация: попытка за порогом — 429, новых строк нет',
+                response.status_code == 429
+                and _has_text(response, TEXT_TOO_MANY_ATTEMPTS)
+                and _rows_count(SQL_COUNT_APP_USERS) == users_before + 1,
+                f'код {response.status_code}')
+    auth_module._REGISTER_ATTEMPTS.clear()
+    response = client.get('/register')
+    dblib.check('регистрация: после сброса счётчика форма снова открыта',
+                response.status_code == 200,
+                f'код {response.status_code}')
+
+    # 19. Заголовки безопасности (R2 внешнего ревью) на обычной странице.
+    response = client.get('/login')
+    headers = response.headers
+    dblib.check('безопасность: X-Content-Type-Options, X-Frame-Options, '
+                'Referrer-Policy и CSP присутствуют',
+                headers.get('X-Content-Type-Options') == 'nosniff'
+                and headers.get('X-Frame-Options') == 'DENY'
+                and headers.get('Referrer-Policy') == 'same-origin'
+                and headers.get('Content-Security-Policy')
+                == "default-src 'self'",
+                repr({name: headers.get(name) for name in (
+                    'X-Content-Type-Options', 'X-Frame-Options',
+                    'Referrer-Policy', 'Content-Security-Policy')}))
+
+    # 20. Слишком большой запрос — 413 с русским текстом (R2).
+    response = client.post('/login', data={
+        'login': 't_reader1', 'password': 'п' * (2 * 1024 * 1024 + 1),
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('безопасность: запрос больше 2 МБ — 413 с русским текстом',
+                response.status_code == 413
+                and _has_text(response, TEXT_TOO_LARGE),
                 f'код {response.status_code}')

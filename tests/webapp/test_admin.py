@@ -68,6 +68,7 @@ TEXT_LOGIN_BLOCKED = 'Учётная запись заблокирована'
 TEXT_ALREADY_PROCESSED = 'Уже обработано'
 TEXT_ALREADY_BLOCKED = 'Уже заблокирован'
 TEXT_ALREADY_UNBLOCKED = 'Уже разблокирован'
+TEXT_PASSWORD_LONG = 'Пароль — не более 128 знаков'
 
 # Названия всех семи карточек тестовых данных и новые значения проверок.
 SEVEN_TITLES = ('Евгений Онегин', 'Ревизор', 'Отцы и дети', 'Война и мир',
@@ -612,6 +613,19 @@ def run(ctx: dict) -> None:
     dblib.check('админ: сброс пароля читателя — перенаправление и запись '
                 'в журнале',
                 response.status_code == 302
+                and len(log_rows) == 1 and log_rows[0]['n'] == 1,
+                f'код {response.status_code}, {log_rows!r}')
+
+    # 17бис. Сброс пароля длиннее 128 знаков отклоняется (B7 внешнего
+    # ревью): серверная проверка, maxlength формы — не защита.
+    response = client.post('/admin/readers/1/password', data={
+        'password': 'д' * 129, 'csrf_token': token})
+    follow = client.get(_location(response))
+    log_rows = weblib.root_rows(SQL_LOG_ACTION, (
+        102, 'reader_password', 'reader', 1))
+    dblib.check('админ: сброс пароля из 129 знаков — отклонён, записи нет',
+                response.status_code == 302
+                and _has_text(follow, TEXT_PASSWORD_LONG)
                 and len(log_rows) == 1 and log_rows[0]['n'] == 1,
                 f'код {response.status_code}, {log_rows!r}')
 

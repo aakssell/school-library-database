@@ -23,7 +23,8 @@ from webapp.blueprints.librarian import (
     MSG_READER_UNBLOCKED, TEXT_ALREADY_PROCESSED, TEXT_BOOK_HAS_COPIES,
     TEXT_CARD_NOT_FOUND, TEXT_DUP_ISBN, TEXT_FIRST_NAME_REQUIRED,
     TEXT_INVENTORY_REQUIRED, TEXT_ISBN_INVALID, TEXT_LAST_NAME_REQUIRED,
-    TEXT_PASSWORD_SHORT, TEXT_READER_ALREADY, TEXT_READER_NO_ACCOUNT,
+    TEXT_PASSWORD_LONG, TEXT_PASSWORD_SHORT, TEXT_READER_ALREADY,
+    TEXT_READER_NO_ACCOUNT,
     _authors_by_book, _book_form, _digits, _found_books, _fund_tree)
 
 bp = Blueprint('admin', __name__)
@@ -764,8 +765,13 @@ def reader_unblock(reader_id: int) -> Response:
 def reader_password(reader_id: int) -> Response:
     """Сброс пароля входа читателя (учётной записи приложения)."""
     password = request.form.get('password') or ''
+    # maxlength формы — только подсказка браузера: предел проверяется
+    # и на сервере (единая политика паролей, B7 внешнего ревью).
     if len(password) < 8:
         flash(TEXT_PASSWORD_SHORT, 'error')
+        return redirect(url_for('admin.reader_detail', reader_id=reader_id))
+    if len(password) > 128:
+        flash(TEXT_PASSWORD_LONG, 'error')
         return redirect(url_for('admin.reader_detail', reader_id=reader_id))
     conn = get_db()
     try:

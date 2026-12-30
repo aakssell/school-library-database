@@ -15,9 +15,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_DIR = PROJECT_ROOT / 'db'
 PASSWORD_FILE = DB_DIR / '.db_password.txt'
 
-MYSQL_EXE = r'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe'
-HOST = '127.0.0.1'
-PORT = '3307'
+# Адрес сервера и путь к mysql.exe можно переопределить переменными
+# окружения LIBAPP_MYSQL_EXE / LIBAPP_MYSQL_HOST / LIBAPP_MYSQL_PORT —
+# например, при другом номере версии в пути установки MySQL.
+MYSQL_EXE = os.environ.get(
+    'LIBAPP_MYSQL_EXE', r'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe')
+HOST = os.environ.get('LIBAPP_MYSQL_HOST', '127.0.0.1')
+PORT = os.environ.get('LIBAPP_MYSQL_PORT', '3307')
 CHARSET = 'utf8mb4'
 
 # Выбор базы перед каждым обращением к её таблицам.

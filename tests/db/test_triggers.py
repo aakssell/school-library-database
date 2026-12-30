@@ -15,6 +15,9 @@ MSG_STATUS_VIA_LOAN = 'Статус меняется только через в�
 MSG_REQUEST_QUANTITY = ('Запрошено больше экземпляров, '
                         'чем свободно во всех библиотеках')
 MSG_BAD_TRANSFER = 'Экземпляр нельзя передать по этой заявке'
+MSG_ARCHIVE_TRANSFER = 'Экземпляр передан: архивация невозможна до возврата'
+MSG_ARCHIVE_BOOK = ('У книги есть переданные экземпляры: '
+                    'архивация невозможна до возврата')
 
 
 def _pre_lib(library_id: int) -> tuple[str, ...]:
@@ -235,15 +238,60 @@ def run() -> bool:
         f'архив: {text_archive!r}; передач {transfer_count}',
     ) and ok_all
 
-    # Триггеры в базе: шесть задачи 5 и триггер уведомлений задачи 6
+    # trg_transfer_bi: экземпляр другой книги, чем заявка (заявка 2 —
+    # книга 1, экземпляр 10 — книга 5; дата — из заявки, чтобы отказ был
+    # именно из-за книги) — B3 внешнего ревью
+    text_other_book = _fail(transfer_sql % (2, 10, "'2027-03-01'"),
+                            pre=dblib.USE_DB)
+    ok_all = dblib.check(
+        '15. передача экземпляра 10 (книга 5) по заявке 2 (книга 1) — '
+        '1644 «нельзя передать»',
+        _is_signal(text_other_book, MSG_BAD_TRANSFER),
+        f'другая книга: {text_other_book!r}',
+    ) and ok_all
+
+    # trg_copy_bu: архивация экземпляра с открытой передачей запрещена
+    # (экземпляр 4 передан по заявке 1) — B4 внешнего ревью
+    ok_all = _check_signal(
+        16, 'архивация экземпляра 4 с открытой передачей — 1644',
+        'UPDATE copy SET is_archived = 1 WHERE id = 4',
+        MSG_ARCHIVE_TRANSFER) and ok_all
+
+    # trg_book_bu: архивация карточки книги, у которой есть переданные
+    # экземпляры, запрещена (книга 2 — экземпляр 4) — B4 внешнего ревью
+    ok_all = _check_signal(
+        17, 'архивация карточки книги 2 с переданным экземпляром 4 — 1644',
+        'UPDATE book SET is_archived = 1 WHERE id = 2',
+        MSG_ARCHIVE_BOOK) and ok_all
+
+    # Архивация без открытых передач проходит в обе стороны
+    # (экземпляр 10 и карточка книги 5 — без передач)
+    arch_copy = dblib.error_code(
+        'UPDATE copy SET is_archived = 1 WHERE id = 10', pre=dblib.USE_DB)
+    unarch_copy = dblib.error_code(
+        'UPDATE copy SET is_archived = 0 WHERE id = 10', pre=dblib.USE_DB)
+    arch_book = dblib.error_code(
+        'UPDATE book SET is_archived = 1 WHERE id = 5', pre=dblib.USE_DB)
+    unarch_book = dblib.error_code(
+        'UPDATE book SET is_archived = 0 WHERE id = 5', pre=dblib.USE_DB)
+    ok_all = dblib.check(
+        '18. архивация и разархивация без передач: экземпляр 10 и книга 5 — '
+        'все обновления проходят',
+        arch_copy is None and unarch_copy is None
+        and arch_book is None and unarch_book is None,
+        f'экз. 10: {arch_copy}, {unarch_copy}; книга 5: {arch_book}, '
+        f'{unarch_book}',
+    ) and ok_all
+
+    # Триггеры в базе: семь задачи 5 и триггер уведомлений задачи 6
     rows = dblib.query(
         'SELECT COUNT(*) FROM information_schema.triggers '
         "WHERE trigger_schema = 'library_network'")
     trigger_count = int(rows[0][0])
     ok_all = dblib.check(
-        '15. information_schema.triggers: 7 триггеров library_network',
-        trigger_count == 7,
-        f'ожидалось 7, получено {trigger_count}',
+        '19. information_schema.triggers: 8 триггеров library_network',
+        trigger_count == 8,
+        f'ожидалось 8, получено {trigger_count}',
     ) and ok_all
 
     return ok_all

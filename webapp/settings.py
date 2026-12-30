@@ -17,6 +17,8 @@ SETTINGS_MISSING_TEXT = (
 
 # Поля-числа: значения из переменных окружения — строки, их нужно привести.
 _INT_FIELDS = ('db_port',)
+# Поля-логические: строки «true»/«false» приводятся к bool.
+_BOOL_FIELDS = ('session_cookie_secure',)
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class Settings:
     app_reader_password: str = ''
     staff_key: str = ''      # ключ Fernet
     secret_key: str = ''     # ключ сессии Flask
+    # Флаг Secure для cookie сессии: включать только за HTTPS.
+    session_cookie_secure: bool = False
 
 
 def load_settings(overrides: dict | None = None) -> Settings:
@@ -50,6 +54,9 @@ def load_settings(overrides: dict | None = None) -> Settings:
     for name in _INT_FIELDS:
         if isinstance(values.get(name), str):
             values[name] = int(values[name])
+    for name in _BOOL_FIELDS:
+        if isinstance(values.get(name), str):
+            values[name] = values[name].strip().lower() in ('1', 'true', 'yes')
     settings = Settings(**values)
     _require_secrets(settings)
     return settings

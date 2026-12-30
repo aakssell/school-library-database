@@ -36,6 +36,7 @@ TEXT_STATUS_PENDING = 'Ожидает проверки'
 TEXT_ALREADY = 'Читатель уже обработан'
 TEXT_DUP_LOGIN = 'Запись с таким значением уже существует'
 TEXT_LOGIN_FAIL = 'Неверный логин или пароль'
+TEXT_PASSWORD_LONG = 'Пароль — не более 128 знаков'
 TEXT_USER_BLOCKED = 'Учётная запись заблокирован'
 TEXT_READER_BLOCKED = 'Читательский билет заблокирован'
 
@@ -284,6 +285,25 @@ def run(ctx: dict) -> None:
         'login': 't_reader1', 'password': NEW_PASSWORD,
         'csrf_token': weblib.csrf_token(client)})
     dblib.check('читатели: вход с новым паролем проходит',
+                response.status_code == 302
+                and _location(response).endswith('/my/loans'),
+                f'код {response.status_code}, адрес {_location(response)}')
+    weblib.login(client, ctx, 't_librarian2')
+    token = weblib.csrf_token(client)
+
+    # 10бис. Сброс пароля длиннее 128 знаков отклоняется (B7 внешнего
+    # ревью): серверная проверка, maxlength формы — не защита.
+    response = client.post('/librarian/readers/1/password', data={
+        'password': 'д' * 129, 'csrf_token': token})
+    follow = client.get(_location(response))
+    dblib.check('читатели: сброс пароля из 129 знаков — отклонён, сообщение',
+                response.status_code == 302
+                and _has_text(follow, TEXT_PASSWORD_LONG),
+                f'код {response.status_code}')
+    response = client.post('/login', data={
+        'login': 't_reader1', 'password': NEW_PASSWORD,
+        'csrf_token': weblib.csrf_token(client)})
+    dblib.check('читатели: после отклонённого сброса прежний пароль действует',
                 response.status_code == 302
                 and _location(response).endswith('/my/loans'),
                 f'код {response.status_code}, адрес {_location(response)}')

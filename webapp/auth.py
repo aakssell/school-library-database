@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import functools
 import re
+import threading
+import time
 
 import mysql.connector
 from flask import (Blueprint, Response, abort, current_app, flash, g,
@@ -58,7 +60,12 @@ def current_user() -> dict | None:
 
 
 def load_user() -> None:
-    """Загрузить пользователя из сессии до запроса (общий before_request)."""
+    """Загрузить пользователя из сессии до запроса (общий before_request).
+
+    Блокировка действует сразу: если учётная запись заблокирована или билет
+    читателя отклонён/заблокирован после входа, сессия закрывается —
+    пользователь отправляется на страницу входа (B1 внешнего ревью).
+    """
     g.user = None
     # Статика не требует ни пользователя, ни обращения к базе.
     if request.path.startswith('/static/'):
@@ -71,12 +78,20 @@ def load_user() -> None:
     if user is None:
         session.clear()
         return
+    if user['is_blocked']:
+        session.clear()
+        return
     g.user = user
     if user['role'] == 'reader':
         # @reader_id задаётся на общем подключении до чтения v_my_reader.
         db.execute(conn, db.SQL_SET_READER_ID, (user['reader_id'],))
         row = db.fetch_one(conn, SQL_READER_STATUS)
-        g.user['reader_status'] = row['status'] if row else None
+        status = row['status'] if row else None
+        if status in ('blocked', 'rejected'):
+            session.clear()
+            g.user = None
+            return
+        g.user['reader_status'] = status
 
 
 def get_db() -> MySQLConnection:
@@ -125,15 +140,87 @@ def _shared() -> MySQLConnection:
     return g.shared
 
 
+# Ограничение частоты входа и регистрации (R1 внешнего ревью):
+# неудачные входы и регистрации считаются по паре «логин — адрес»
+# и «адрес» в памяти процесса; пороги выбраны много выше потребностей
+# тестов, чтобы батарея проверок их не задевала.
+_LOGIN_FAILURES: dict[tuple[str, str], list[float]] = {}
+_REGISTER_ATTEMPTS: dict[str, list[float]] = {}
+_RATE_GUARD = threading.Lock()
+_LOGIN_FAIL_LIMIT = 10          # неудачных входов ...
+_LOGIN_FAIL_WINDOW = 15 * 60    # ... за 15 минут
+_REGISTER_LIMIT = 20            # регистраций ...
+_REGISTER_WINDOW = 60 * 60      # ... за час
+
+
+def _prune(events: list[float], window: float, now: float) -> list[float]:
+    """Только события внутри окна."""
+    return [t for t in events if now - t < window]
+
+
+def _client_ip() -> str:
+    return request.remote_addr or 'unknown'
+
+
+def _login_limited(login_name: str) -> bool:
+    """Слишком много неудачных попыток входа с этим логином."""
+    key = (login_name.strip().lower(), _client_ip())
+    now = time.monotonic()
+    with _RATE_GUARD:
+        events = _prune(_LOGIN_FAILURES.get(key, []), _LOGIN_FAIL_WINDOW, now)
+        return len(events) >= _LOGIN_FAIL_LIMIT
+
+
+def _note_login_failure(login_name: str) -> None:
+    key = (login_name.strip().lower(), _client_ip())
+    now = time.monotonic()
+    with _RATE_GUARD:
+        events = _prune(_LOGIN_FAILURES.get(key, []), _LOGIN_FAIL_WINDOW, now)
+        events.append(now)
+        _LOGIN_FAILURES[key] = events
+
+
+def _clear_login_failures(login_name: str) -> None:
+    key = (login_name.strip().lower(), _client_ip())
+    with _RATE_GUARD:
+        _LOGIN_FAILURES.pop(key, None)
+
+
+def _register_limited() -> bool:
+    """Слишком много регистраций с одного адреса."""
+    key = _client_ip()
+    now = time.monotonic()
+    with _RATE_GUARD:
+        events = _prune(_REGISTER_ATTEMPTS.get(key, []),
+                        _REGISTER_WINDOW, now)
+        return len(events) >= _REGISTER_LIMIT
+
+
+def _note_register() -> None:
+    key = _client_ip()
+    now = time.monotonic()
+    with _RATE_GUARD:
+        events = _prune(_REGISTER_ATTEMPTS.get(key, []),
+                        _REGISTER_WINDOW, now)
+        events.append(now)
+        _REGISTER_ATTEMPTS[key] = events
+
+
 @bp.route('/login', methods=['GET', 'POST'])
 def login() -> Response | str:
     """Страница входа: пароль, блокировки, статус билета, подключение."""
     if request.method == 'POST':
+        login_name = (request.form.get('login') or '').strip()
+        if _login_limited(login_name):
+            # Перебор пароля: вход с этого адреса временно закрыт.
+            abort(429)
         error = _login_error()
         if error is None:
+            _clear_login_failures(login_name)
             session.clear()
             session['uid'] = g.user['id']
             return redirect(_HOME_BY_ROLE[g.user['role']])
+        _note_login_failure(login_name)
         # Неудачная попытка завершает прежний вход: старая сессия
         # не должна жить дальше (у неё уже нет доверия).
         session.clear()
@@ -152,6 +239,10 @@ def logout() -> Response:
 def register() -> Response | str:
     """Регистрация читателя: проверки и запись одной транзакцией."""
     if request.method == 'POST':
+        if _register_limited():
+            # Массовая регистрация с одного адреса временно закрыта.
+            abort(429)
+        _note_register()
         errors = validate_registration(request.form)
         if not errors:
             error = _save_registration(request.form)

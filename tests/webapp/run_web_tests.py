@@ -15,6 +15,13 @@ sys.path.insert(0, str(PROJECT_ROOT / 'tests' / 'db'))
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(TESTS_DIR))
 
+# Русский вывод не зависит от кодовой страницы консоли Windows
+# (cp866/cp1251): без этой настройки печать кириллицы даёт
+# UnicodeEncodeError (замечание внешнего ревью о кодировке).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+
 import dblib  # noqa: E402
 import weblib  # noqa: E402
 

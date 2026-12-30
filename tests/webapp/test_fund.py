@@ -20,6 +20,11 @@ SQL_COPY_BY_INVENTORY = "SELECT * FROM copy WHERE inventory_number = %s"
 SQL_COPY_BY_ID = "SELECT status, is_archived FROM copy WHERE id = %s"
 SQL_COUNT_COPIES = "SELECT COUNT(*) AS n FROM copy"
 SQL_BOOK_BY_ID = "SELECT * FROM book WHERE id = %s"
+# Сид-передача экземпляра 4 (книга 2) открыта: с открытой передачей
+# карточку архивировать нельзя (B4 внешнего ревью) — передача закрывается
+# перед проверкой архивации карточки (проверяется механика архива,
+# а не запрет при передаче).
+SQL_CLOSE_SEED_TRANSFER = "UPDATE transfer SET returned_at = CURDATE() WHERE id = 1"
 SQL_BOOK_BY_TITLE = "SELECT * FROM book WHERE title = %s"
 SQL_BOOK_AUTHORS = """SELECT a.last_name, a.first_name, a.patronymic
     FROM book_author ba JOIN author a ON a.id = ba.author_id
@@ -402,6 +407,7 @@ def run(ctx: dict) -> None:
                 f'код {response.status_code}, {rows!r}')
 
     # 14. Архив карточки: нет в каталоге, после возврата — снова есть.
+    weblib.root_exec(SQL_CLOSE_SEED_TRANSFER)
     response = client.post('/librarian/books/2/archive',
                            data={'csrf_token': token})
     rows = weblib.root_rows(SQL_BOOK_BY_ID, (2,))

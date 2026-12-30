@@ -195,6 +195,7 @@ MSG_READER_PASSWORD = 'Пароль входа изменён'
 TEXT_LAST_NAME_REQUIRED = 'Укажите фамилию'
 TEXT_FIRST_NAME_REQUIRED = 'Укажите имя'
 TEXT_PASSWORD_SHORT = 'Пароль — не менее 8 знаков'
+TEXT_PASSWORD_LONG = 'Пароль — не более 128 знаков'
 TEXT_READER_ALREADY = 'Читатель уже обработан'
 TEXT_READER_NO_ACCOUNT = 'У читателя нет учётной записи для входа'
 
@@ -710,8 +711,14 @@ def reader_unblock(reader_id: int) -> Response:
 def reader_password(reader_id: int) -> Response:
     """Сброс пароля входа читателя (учётной записи приложения)."""
     password = request.form.get('password') or ''
+    # maxlength формы — только подсказка браузера: предел проверяется
+    # и на сервере (единая политика паролей, B7 внешнего ревью).
     if len(password) < 8:
         flash(TEXT_PASSWORD_SHORT, 'error')
+        return redirect(url_for('librarian.reader_detail',
+                                reader_id=reader_id))
+    if len(password) > 128:
+        flash(TEXT_PASSWORD_LONG, 'error')
         return redirect(url_for('librarian.reader_detail',
                                 reader_id=reader_id))
     conn = get_db()

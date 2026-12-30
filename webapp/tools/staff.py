@@ -327,9 +327,9 @@ def _check_login(login: str) -> None:
 
 
 def _check_password(password: str) -> None:
-    """Пароль непустой и не длиннее 128 знаков."""
-    if not password or len(password) > MAX_PASSWORD:
-        raise ValueError(f'пароль должен быть от 1 до {MAX_PASSWORD} знаков')
+    """Пароль от 8 до 128 знаков (единая политика паролей приложения)."""
+    if not 8 <= len(password) <= MAX_PASSWORD:
+        raise ValueError(f'пароль должен быть от 8 до {MAX_PASSWORD} знаков')
 
 
 def _account_name(app_user_id: int) -> str:

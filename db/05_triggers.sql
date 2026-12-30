@@ -10,6 +10,9 @@
 -- Триггеры создаются только из файла (mysql ... < 05_triggers.sql);
 -- после создания наличие сверяется через information_schema.triggers.
 -- Скрипт выполняется повторно без ошибок: триггеры сначала удаляются.
+-- Архивация: экземпляр с открытой передачей и карточку книги, чьи
+-- экземпляры переданы, архивировать нельзя — до подтверждения возврата
+-- (добавлено 30.12.2026 по внешнему ревью: B4).
 
 USE library_network;
 
@@ -17,6 +20,7 @@ DROP TRIGGER IF EXISTS trg_loan_bi;
 DROP TRIGGER IF EXISTS trg_loan_ai;
 DROP TRIGGER IF EXISTS trg_loan_au;
 DROP TRIGGER IF EXISTS trg_copy_bu;
+DROP TRIGGER IF EXISTS trg_book_bu;
 DROP TRIGGER IF EXISTS trg_request_bi;
 DROP TRIGGER IF EXISTS trg_transfer_bi;
 
@@ -98,7 +102,8 @@ BEGIN
 END$$
 
 -- 4. Прямая смена статуса на on_loan или с него запрещена: только через
---    выдачу и возврат (признак @from_loan_trigger)
+--    выдачу и возврат (признак @from_loan_trigger). Экземпляр с открытой
+--    передачей архивировать нельзя (B4)
 CREATE TRIGGER trg_copy_bu BEFORE UPDATE ON copy
 FOR EACH ROW
 BEGIN
@@ -108,9 +113,30 @@ BEGIN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Статус меняется только через выдачу и возврат';
   END IF;
+  IF NEW.is_archived = 1 AND OLD.is_archived = 0
+     AND EXISTS (SELECT 1 FROM transfer t
+                 WHERE t.copy_id = OLD.id AND t.returned_at IS NULL) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Экземпляр передан: архивация невозможна до возврата';
+  END IF;
 END$$
 
--- 5. Заявка: не больше свободных экземпляров книги во всех библиотеках
+-- 5. Карточку книги, у которой есть экземпляры с открытыми передачами,
+--    архивировать нельзя (B4)
+CREATE TRIGGER trg_book_bu BEFORE UPDATE ON book
+FOR EACH ROW
+BEGIN
+  IF NEW.is_archived = 1 AND OLD.is_archived = 0
+     AND EXISTS (SELECT 1
+                 FROM transfer t JOIN copy c ON c.id = t.copy_id
+                 WHERE c.book_id = OLD.id AND t.returned_at IS NULL) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT =
+        'У книги есть переданные экземпляры: архивация невозможна до возврата';
+  END IF;
+END$$
+
+-- 6. Заявка: не больше свободных экземпляров книги во всех библиотеках
 --    (свободный — available, не в архиве, карточка книги не в архиве)
 CREATE TRIGGER trg_request_bi BEFORE INSERT ON request
 FOR EACH ROW
@@ -127,9 +153,10 @@ BEGIN
   END IF;
 END$$
 
--- 6. Передача: экземпляр свободен и не в архиве (сам и карточка книги),
---    не имеет открытой передачи, дата передачи равна дате заявки,
---    заявка не отклонена
+-- 7. Передача: экземпляр свободен и не в архиве (сам и карточка книги),
+--    относится к книге заявки, не имеет открытой передачи,
+--    дата передачи равна дате заявки, заявка не отклонена
+--    (совпадение книги добавлено 30.12.2026 по внешнему ревью: B3)
 CREATE TRIGGER trg_transfer_bi BEFORE INSERT ON transfer
 FOR EACH ROW
 BEGIN
@@ -139,7 +166,8 @@ BEGIN
              JOIN book b ON b.id = c.book_id
              WHERE c.id = NEW.copy_id
                AND (c.status <> 'available' OR c.is_archived = 1
-                    OR b.is_archived = 1 OR r.status = 'rejected')) THEN
+                    OR b.is_archived = 1 OR r.status = 'rejected'
+                    OR c.book_id <> r.book_id)) THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Экземпляр нельзя передать по этой заявке';
   END IF;

@@ -11,6 +11,10 @@ import dblib
 import weblib
 
 SQL_ARCHIVE_BOOK = "UPDATE book SET is_archived = 1 WHERE id = 2"
+# Сид-передача экземпляра 4 (книга 2) открыта: с открытой передачей
+# карточку архивировать нельзя (B4 внешнего ревью) — для проверки каталога
+# передача закрывается заранее, каталогу она безразлична.
+SQL_CLOSE_SEED_TRANSFER = "UPDATE transfer SET returned_at = CURDATE() WHERE id = 1"
 
 # Сообщения интерфейса, которые проверяет задача 5.
 TEXT_NO_AUTHOR = 'Без автора'
@@ -138,6 +142,7 @@ def run(ctx: dict) -> None:
                 'строка книги неверна' if row is not None else 'строка не найдена')
 
     # 8. Архив карточки убирает книгу из каталога.
+    weblib.root_exec(SQL_CLOSE_SEED_TRANSFER)
     weblib.root_exec(SQL_ARCHIVE_BOOK)
     response = client.get('/catalog')
     dblib.check('архив карточки 2: «Ревизор» исчез из каталога',

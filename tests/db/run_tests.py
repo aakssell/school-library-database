@@ -11,6 +11,13 @@ import dblib
 
 TESTS_DIR = Path(__file__).resolve().parent
 
+# Русский вывод не зависит от кодовой страницы консоли Windows
+# (cp866/cp1251): без этой настройки печать кириллицы даёт
+# UnicodeEncodeError (замечание внешнего ревью о кодировке).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+
 
 def _script_files() -> list[Path]:
     """Существующие db/0[1-7]_*.sql по порядку.
