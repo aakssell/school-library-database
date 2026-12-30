@@ -106,5 +106,12 @@ python tests\db\run_tests.py                          база данных
 .venv\Scripts\python.exe tests\webapp\run_web_tests.py  приложение
 ```
 
+Путь к `mysql.exe` и адрес сервера по умолчанию — установка MySQL 8.4
+в `C:\Program Files\MySQL\`, порт 3307. При другом расположении или порте
+прогонам задаются переменные окружения `LIBAPP_MYSQL_EXE`,
+`LIBAPP_MYSQL_HOST`, `LIBAPP_MYSQL_PORT` (их читает `tests\db\dblib.py`).
+Вывод прогонов переводится в UTF-8 принудительно: кириллические сообщения
+не зависят от кодовой страницы консоли Windows.
+
 Подробности по приложению (учётные записи, инструменты администратора,
 восстановление после пересборки базы) — в [webapp/README.md](webapp/README.md).
