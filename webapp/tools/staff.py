@@ -42,19 +42,25 @@ SQL_STAFF_ROWS = """SELECT id, role FROM app_user
 SQL_LIST_ROWS = """SELECT id, login, role, library_id, reader_id, is_blocked
     FROM app_user ORDER BY id"""
 SQL_ACCOUNT_EXISTS = """SELECT COUNT(*) AS n FROM mysql.user
-    WHERE user = %s AND host = '127.0.0.1'"""
+    WHERE user = %s AND host = %s"""
+
+# Хост учётных записей MySQL: приложение подключается из контейнера
+# compose, инструменты — с хоста через опубликованный порт; оба адреса
+# не 127.0.0.1, поэтому записи создаются с хостом '%'. Граница защиты —
+# порт базы опубликован только на 127.0.0.1 и закрытая сеть compose.
+ACCOUNT_HOST = '%'
 
 # DDL не принимает параметры. В текст подставляются только значения из
 # букв, цифр, «-» и «_»: случайные пароли secrets.token_urlsafe и
 # проверенные имена учётных записей. Пароли, введённые человеком,
-# в SQL-текст не попадают.
-SQL_CREATE_USER = "CREATE USER '{user}'@'127.0.0.1' IDENTIFIED BY '{password}'"
-SQL_ALTER_PASSWORD = "ALTER USER '{user}'@'127.0.0.1' IDENTIFIED BY '{password}'"
-SQL_GRANT_ROLE = "GRANT {role} TO '{user}'@'127.0.0.1'"
-SQL_REVOKE_ROLE = "REVOKE {role} FROM '{user}'@'127.0.0.1'"
-SQL_LOCK_ACCOUNT = "ALTER USER '{user}'@'127.0.0.1' ACCOUNT LOCK"
-SQL_UNLOCK_ACCOUNT = "ALTER USER '{user}'@'127.0.0.1' ACCOUNT UNLOCK"
-SQL_DROP_ACCOUNT = "DROP USER IF EXISTS '{user}'@'127.0.0.1'"
+# в SQL-текст не попадают. Хост записей — ACCOUNT_HOST ('%').
+SQL_CREATE_USER = "CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'"
+SQL_ALTER_PASSWORD = "ALTER USER '{user}'@'%' IDENTIFIED BY '{password}'"
+SQL_GRANT_ROLE = "GRANT {role} TO '{user}'@'%'"
+SQL_REVOKE_ROLE = "REVOKE {role} FROM '{user}'@'%'"
+SQL_LOCK_ACCOUNT = "ALTER USER '{user}'@'%' ACCOUNT LOCK"
+SQL_UNLOCK_ACCOUNT = "ALTER USER '{user}'@'%' ACCOUNT UNLOCK"
+SQL_DROP_ACCOUNT = "DROP USER IF EXISTS '{user}'@'%'"
 
 # Роль MySQL по роли приложения.
 MYSQL_ROLE_BY_ROLE = {
@@ -119,7 +125,7 @@ def ensure_staff_account(root: MySQLConnection, s: Settings, row: dict) -> None:
     if row['role'] == 'reader':
         raise ValueError(f"{row['login']}: не учётная запись сотрудника")
     account = _account_name(row['id'])
-    if not _account_exists(root, account):
+    if not account_exists(root, account):
         mysql_password = secrets.token_urlsafe(16)
         _create_account(root, account, mysql_password,
                         MYSQL_ROLE_BY_ROLE[row['role']])
@@ -205,10 +211,10 @@ def repair_roles(root: MySQLConnection, s: Settings) -> int:
     granted = 0
     for row in _root.root_rows(root, SQL_STAFF_ROWS):
         account = _account_name(row['id'])
-        if _account_exists(root, account):
+        if account_exists(root, account):
             _grant(root, account, MYSQL_ROLE_BY_ROLE[row['role']])
             granted += 1
-    if _account_exists(root, s.app_reader_user):
+    if account_exists(root, s.app_reader_user):
         # Повторная выдача роли идемпотентна: ошибки не будет.
         _grant(root, s.app_reader_user, MYSQL_ROLE_BY_ROLE['reader'])
         granted += 1
@@ -272,7 +278,7 @@ def _dispatch(root: MySQLConnection, command: str, rest: list[str]) -> None:
         print(f'Разблокирован: {rest[0]}')
     elif command == 'repair':
         granted = repair_roles(root, s)
-        if not _account_exists(root, s.app_reader_user):
+        if not account_exists(root, s.app_reader_user):
             # Саму запись создаёт setup.py init, repair — только роли.
             print(f'Общая учётная запись {s.app_reader_user} не найдена: '
                   'выполните webapp\\tools\\setup.py init')
@@ -337,9 +343,9 @@ def _account_name(app_user_id: int) -> str:
     return f'staff_{int(app_user_id)}'
 
 
-def _account_exists(root: MySQLConnection, name: str) -> bool:
-    """Существует ли учётная запись '<name>'@'127.0.0.1'."""
-    row = _root.root_rows(root, SQL_ACCOUNT_EXISTS, (name,))[0]
+def account_exists(root: MySQLConnection, name: str) -> bool:
+    """Существует ли учётная запись '<name>'@ACCOUNT_HOST ('%')."""
+    row = _root.root_rows(root, SQL_ACCOUNT_EXISTS, (name, ACCOUNT_HOST))[0]
     return row['n'] > 0
 
 
@@ -354,7 +360,7 @@ def _ensure_account(root: MySQLConnection, name: str, password: str,
                     mysql_role: str) -> None:
     """Учётной записи нет — создать с паролем и ролью; есть — сменить
     пароль и выдать роль."""
-    if _account_exists(root, name):
+    if account_exists(root, name):
         _root.root_exec(root, _ddl(SQL_ALTER_PASSWORD, user=name, password=password))
     else:
         _root.root_exec(root, _ddl(SQL_CREATE_USER, user=name, password=password))

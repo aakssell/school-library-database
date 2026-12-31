@@ -1,7 +1,9 @@
 # Автор: Кошелева Екатерина
 # Общие функции тестов базы данных library_network.
-# Подключение: 127.0.0.1:3307, пароль root — только из db/.db_password.txt,
-# передаётся mysql.exe переменной окружения MYSQL_PWD (в код и вывод не попадает).
+# Подключение: 127.0.0.1:3307 — порт базы, опубликованный compose только
+# на 127.0.0.1 (без compose — системный сервер на том же порту); пароль
+# root — только из db/.db_password.txt, передаётся mysql.exe переменной
+# окружения MYSQL_PWD (в код и вывод не попадает).
 
 from __future__ import annotations
 
@@ -23,6 +25,10 @@ MYSQL_EXE = os.environ.get(
 HOST = os.environ.get('LIBAPP_MYSQL_HOST', '127.0.0.1')
 PORT = os.environ.get('LIBAPP_MYSQL_PORT', '3307')
 CHARSET = 'utf8mb4'
+
+# Хост тестовых учётных записей: подключения приходят и с хоста, и из
+# контейнеров compose, поэтому '%'.
+ACCOUNT_HOST = '%'
 
 # Выбор базы перед каждым обращением к её таблицам.
 USE_DB = ('USE library_network',)
@@ -174,20 +180,20 @@ def run_daily(day: str) -> None:
 
 
 def create_test_account(login: str, role: str) -> str:
-    """Создать временную учётную запись '<login>'@'127.0.0.1' с ролью role.
+    """Создать временную учётную запись '<login>'@'%' с ролью role.
 
     Возвращает случайный пароль. Печатать и записывать его нельзя.
     """
     password = secrets.token_urlsafe(16)
-    account = f"'{login}'@'127.0.0.1'"
+    account = f"'{login}'@'{ACCOUNT_HOST}'"
     query(f"CREATE USER {account} IDENTIFIED BY '{password}'")
     query(f'GRANT {role} TO {account}')
     return password
 
 
 def drop_test_account(login: str) -> None:
-    """Удалить временную учётную запись '<login>'@'127.0.0.1'."""
-    query(f"DROP USER IF EXISTS '{login}'@'127.0.0.1'")
+    """Удалить временную учётную запись '<login>'@'%'."""
+    query(f"DROP USER IF EXISTS '{login}'@'{ACCOUNT_HOST}'")
 
 
 def check(label: str, ok: bool, detail: str = '') -> bool:

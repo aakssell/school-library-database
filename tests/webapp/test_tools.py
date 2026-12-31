@@ -1,12 +1,16 @@
 # Автор: Кошелева Екатерина
-# Проверки шифрования и инструментов администратора (задача 3 плана).
+# Проверки шифрования и инструментов администратора (задача 3 плана);
+# хост учётных записей и адреса из переменных окружения — задача 2 плана docker.
 # Пароли проверок случайные, живут только в памяти и нигде не печатаются.
 
 from __future__ import annotations
 
 import contextlib
 import io
+import os
 import secrets
+import subprocess
+import sys
 from dataclasses import replace
 
 import mysql.connector
@@ -21,10 +25,20 @@ SQL_USER_BY_LOGIN = """SELECT id, login, password_hash, mysql_pwd_enc, role,
     library_id, reader_id, is_blocked FROM app_user WHERE login = %s"""
 SQL_DELETE_APP_USER = "DELETE FROM app_user WHERE id = %s"
 SQL_CURRENT_ROLE = "SELECT CURRENT_ROLE() AS role"
+SQL_ACCOUNT_HOST = "SELECT host FROM mysql.user WHERE user = %s"
 
 ROLE_READER = 'r_reader'
 ROLE_LIBRARIAN = 'r_librarian'
 ROLE_MAIN_ADMIN = 'r_main_admin'
+
+# Семь шаблонов DDL staff.py, в которых проверяется хост учётной записи.
+DDL_TEMPLATES = ('SQL_CREATE_USER', 'SQL_ALTER_PASSWORD', 'SQL_GRANT_ROLE',
+                 'SQL_REVOKE_ROLE', 'SQL_LOCK_ACCOUNT', 'SQL_UNLOCK_ACCOUNT',
+                 'SQL_DROP_ACCOUNT')
+
+# Переменные окружения адресов, читаемые webapp/tools/_root.py и webapp/run.py.
+ENV_ADDRESS_VARS = ('LIBAPP_MYSQL_HOST', 'LIBAPP_MYSQL_PORT',
+                    'LIBAPP_BIND_HOST', 'LIBAPP_BIND_PORT')
 
 
 def _try_connect(login: str, password: str):
@@ -74,6 +88,8 @@ def run(ctx: dict) -> None:
     root = _root.root_connection()
     try:
         _check_crypto()
+        _check_account_host(root)
+        _check_env_addresses()
         _check_add_staff(root, s)
         _check_add_staff_rejections(root, s)
         _check_set_password(root, s)
@@ -111,6 +127,66 @@ def _check_crypto() -> None:
     token24 = crypto.encrypt(key, password24)
     dblib.check('crypto: токен для пароля из 24 знаков не длиннее 255 байт',
                 len(password24) == 24 and len(token24) <= 255, str(len(token24)))
+
+
+def _run_py(code: str, env_values: dict[str, str]) -> subprocess.CompletedProcess:
+    """Подпроцесс python -c в корне проекта; env_values — значения переменных
+    окружения адресов поверх os.environ (не заданные здесь — удалены)."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in ENV_ADDRESS_VARS}
+    env.update(env_values)
+    return subprocess.run([sys.executable, '-c', code], cwd=dblib.PROJECT_ROOT,
+                          env=env, capture_output=True)
+
+
+def _check_account_host(root) -> None:
+    """Хост учётных записей: ACCOUNT_HOST '%', шаблоны DDL и mysql.user."""
+    templates = [getattr(staff, name) for name in DDL_TEMPLATES]
+    host_part = f"@'{staff.ACCOUNT_HOST}'"
+    dblib.check("account host: ACCOUNT_HOST '%' во всех семи шаблонах DDL",
+                staff.ACCOUNT_HOST == '%'
+                and all(host_part in template for template in templates),
+                f'ACCOUNT_HOST={staff.ACCOUNT_HOST!r}')
+    rows = _root.root_rows(root, SQL_ACCOUNT_HOST, ('staff_101',))
+    hosts = [row['host'] for row in rows]
+    dblib.check("account host: staff_101 в mysql.user — ровно ['%']",
+                hosts == ['%'], repr(hosts))
+    dblib.check('account host: account_exists(staff_101) — True',
+                staff.account_exists(root, 'staff_101'), 'False')
+    dblib.check('account host: account_exists(staff_999) — False',
+                not staff.account_exists(root, 'staff_999'), 'True')
+    ddl = staff._ddl(staff.SQL_CREATE_USER, user='staff_101',
+                     password=secrets.token_urlsafe(16))
+    dblib.check("account host: _ddl подставляет 'staff_101'@'%' IDENTIFIED BY",
+                "'staff_101'@'%' IDENTIFIED BY" in ddl, 'фрагмента нет')
+
+
+def _check_env_addresses() -> None:
+    """Адреса из переменных окружения: _root.HOST/PORT и webapp.run BIND_*."""
+    cases = (
+        ('env: _root.HOST/PORT из LIBAPP_MYSQL_HOST/LIBAPP_MYSQL_PORT',
+         'from webapp.tools import _root; print(_root.HOST, _root.PORT)',
+         {'LIBAPP_MYSQL_HOST': 'dbtest', 'LIBAPP_MYSQL_PORT': '3307'},
+         'dbtest 3307'),
+        ('env: _root без переменных — 127.0.0.1 3307',
+         'from webapp.tools import _root; print(_root.HOST, _root.PORT)',
+         {}, '127.0.0.1 3307'),
+        ('env: BIND_HOST из LIBAPP_BIND_HOST (порт по умолчанию)',
+         'import webapp.run as r; print(r.BIND_HOST, r.BIND_PORT)',
+         {'LIBAPP_BIND_HOST': '0.0.0.0'}, '0.0.0.0 5000'),
+        ('env: run без переменных — 127.0.0.1 5000',
+         'import webapp.run as r; print(r.BIND_HOST, r.BIND_PORT)',
+         {}, '127.0.0.1 5000'),
+    )
+    for label, code, env_values, expected in cases:
+        proc = _run_py(code, env_values)
+        out = proc.stdout.decode('utf-8').strip()
+        detail = f'код {proc.returncode}, вывод {out!r}'
+        if proc.returncode != 0:
+            lines = proc.stderr.decode('utf-8', 'replace').strip().splitlines()
+            if lines:
+                detail += f', {lines[-1]!r}'
+        dblib.check(label, out == expected and proc.returncode == 0, detail)
 
 
 def _check_add_staff(root, s) -> None:
@@ -308,8 +384,10 @@ def _check_repair_roles(root, s) -> None:
     """9. repair_roles: роли сотрудников и общей учётной записи."""
     # root отзывает роль читателя у общей учётной записи стенда
     # (пароль не трогается); repair должен вернуть грант на место.
-    dblib.query(f"REVOKE {ROLE_READER} FROM '{s.app_reader_user}'@'127.0.0.1'")
-    grants = dblib.query(f"SHOW GRANTS FOR '{s.app_reader_user}'@'127.0.0.1'")
+    dblib.query(f"REVOKE {ROLE_READER} FROM '{s.app_reader_user}'"
+                f"@'{dblib.ACCOUNT_HOST}'")
+    grants = dblib.query(
+        f"SHOW GRANTS FOR '{s.app_reader_user}'@'{dblib.ACCOUNT_HOST}'")
     dblib.check('repair: после отзыва у общей записи нет r_reader',
                 all(ROLE_READER not in line[0] for line in grants),
                 repr(grants))
@@ -320,7 +398,8 @@ def _check_repair_roles(root, s) -> None:
     dblib.check('repair_roles: выданы роли хотя бы пяти учётным записям '
                 'стенда (четыре сотрудника и общая)',
                 granted >= 5, str(granted))
-    grants = dblib.query(f"SHOW GRANTS FOR '{s.app_reader_user}'@'127.0.0.1'")
+    grants = dblib.query(
+        f"SHOW GRANTS FOR '{s.app_reader_user}'@'{dblib.ACCOUNT_HOST}'")
     dblib.check('repair: роль r_reader общей записи восстановлена',
                 any(ROLE_READER in line[0] for line in grants),
                 repr(grants))

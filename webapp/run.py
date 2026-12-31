@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -14,14 +15,20 @@ if _PROJECT_ROOT not in sys.path:
 
 from webapp.app import create_app  # noqa: E402
 
+# Адрес прослушивания из переменных окружения: умолчание — запуск
+# с хоста (127.0.0.1:5000); в контейнере compose переменные задают
+# 0.0.0.0 и порт приложения. ADDRESS — адрес для пользователя: из
+# compose приложение наружу опубликовано на 127.0.0.1:5000.
+BIND_HOST = os.environ.get('LIBAPP_BIND_HOST', '127.0.0.1')
+BIND_PORT = int(os.environ.get('LIBAPP_BIND_PORT', '5000'))
 ADDRESS = 'http://127.0.0.1:5000'
 
 
 def main() -> None:
-    """Собрать приложение и запустить сервер на 127.0.0.1:5000."""
+    """Собрать приложение и запустить сервер на BIND_HOST:BIND_PORT."""
     app = create_app()
     print(f'Приложение библиотечной сети: {ADDRESS}')
-    app.run(host='127.0.0.1', port=5000, debug=False)
+    app.run(host=BIND_HOST, port=BIND_PORT, debug=False)
 
 
 if __name__ == '__main__':

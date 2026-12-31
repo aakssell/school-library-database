@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import mysql.connector
@@ -11,8 +12,12 @@ from mysql.connector import MySQLConnection
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PASSWORD_FILE = PROJECT_ROOT / 'db' / '.db_password.txt'
 
-HOST = '127.0.0.1'
-PORT = 3307
+# Адрес сервера из переменных окружения (те же имена читает
+# tests/db/dblib.py): умолчание — 127.0.0.1:3307, порт базы,
+# опубликованный compose только на 127.0.0.1; в контейнере compose
+# переменные указывают на сервис db.
+HOST = os.environ.get('LIBAPP_MYSQL_HOST', '127.0.0.1')
+PORT = int(os.environ.get('LIBAPP_MYSQL_PORT', '3307'))
 DB_NAME = 'library_network'
 
 

@@ -10,24 +10,29 @@
 --      (пароль сотрудника хранит приложение в mysql_pwd_enc);
 --   3) выполняет полученную копию от root.
 --
--- app_reader@127.0.0.1 — общая учётная запись всех читателей;
--- staff_<app_user.id>@127.0.0.1 — личные учётные записи сотрудников
+-- app_reader@'%' — общая учётная запись всех читателей;
+-- staff_<app_user.id>@'%' — личные учётные записи сотрудников
 -- (id — по таблице app_user из db/02_seed.sql: 1 librarian2 — библиотека 2,
 -- 2 admin — главный администратор, 3 librarian1 — библиотека 1,
 -- 4 librarian3 — библиотека 3). При смене сотрудников обновлять этот
 -- шаблон и учётные записи MySQL вместе.
+--
+-- Хост '%': приложение подключается из контейнера compose, инструменты —
+-- с хоста через опубликованный порт; оба адреса не 127.0.0.1. Граница
+-- защиты — порт базы опубликован только на 127.0.0.1 и закрытая сеть
+-- compose, а не хост учётной записи.
 
-CREATE USER 'app_reader'@'127.0.0.1' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
-GRANT r_reader TO 'app_reader'@'127.0.0.1';
+CREATE USER 'app_reader'@'%' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
+GRANT r_reader TO 'app_reader'@'%';
 
-CREATE USER 'staff_1'@'127.0.0.1' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
-GRANT r_librarian TO 'staff_1'@'127.0.0.1';  -- librarian2, библиотека 2
+CREATE USER 'staff_1'@'%' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
+GRANT r_librarian TO 'staff_1'@'%';  -- librarian2, библиотека 2
 
-CREATE USER 'staff_2'@'127.0.0.1' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
-GRANT r_main_admin TO 'staff_2'@'127.0.0.1';  -- admin, главный администратор
+CREATE USER 'staff_2'@'%' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
+GRANT r_main_admin TO 'staff_2'@'%';  -- admin, главный администратор
 
-CREATE USER 'staff_3'@'127.0.0.1' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
-GRANT r_librarian TO 'staff_3'@'127.0.0.1';  -- librarian1, библиотека 1
+CREATE USER 'staff_3'@'%' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
+GRANT r_librarian TO 'staff_3'@'%';  -- librarian1, библиотека 1
 
-CREATE USER 'staff_4'@'127.0.0.1' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
-GRANT r_librarian TO 'staff_4'@'127.0.0.1';  -- librarian3, библиотека 3
+CREATE USER 'staff_4'@'%' IDENTIFIED BY '<ЗАМЕНИТЕ_ПАРОЛЬ>';
+GRANT r_librarian TO 'staff_4'@'%';  -- librarian3, библиотека 3
