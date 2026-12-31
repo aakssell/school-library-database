@@ -1,25 +1,32 @@
 # Автор: Кошелева Екатерина
 # Проверки шифрования и инструментов администратора (задача 3 плана);
-# хост учётных записей и адреса из переменных окружения — задача 2 плана docker.
+# хост учётных записей и адреса из переменных окружения — задача 2 плана docker;
+# setup.ensure и repair, создающий недостающие записи, — задача 3 плана docker.
 # Пароли проверок случайные, живут только в памяти и нигде не печатаются.
 
 from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import secrets
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
+from pathlib import Path
+from unittest import mock
 
 import mysql.connector
 from werkzeug.security import check_password_hash
 
 import dblib
+import weblib
 import webapp.db as db
-from webapp import crypto
-from webapp.tools import _root, staff
+from webapp import crypto, settings as settings_mod
+from webapp.settings import Settings
+from webapp.tools import _root, staff, setup
 
 SQL_USER_BY_LOGIN = """SELECT id, login, password_hash, mysql_pwd_enc, role,
     library_id, reader_id, is_blocked FROM app_user WHERE login = %s"""
@@ -30,6 +37,11 @@ SQL_ACCOUNT_HOST = "SELECT host FROM mysql.user WHERE user = %s"
 ROLE_READER = 'r_reader'
 ROLE_LIBRARIAN = 'r_librarian'
 ROLE_MAIN_ADMIN = 'r_main_admin'
+
+# Общая учётная запись стенда: проверки setup.ensure работают с ней через
+# LIBAPP_APP_READER_USER и временный файл настроек; реальная app_reader
+# и webapp/instance/settings.json не затрагиваются.
+SHARED = weblib.SHARED_LOGIN
 
 # Семь шаблонов DDL staff.py, в которых проверяется хост учётной записи.
 DDL_TEMPLATES = ('SQL_CREATE_USER', 'SQL_ALTER_PASSWORD', 'SQL_GRANT_ROLE',
@@ -82,6 +94,28 @@ def _cleanup(root, app_user_id: int) -> None:
     _root.root_exec(root, SQL_DELETE_APP_USER, (app_user_id,))
 
 
+def _write_tmp_settings(path: Path, s) -> None:
+    """Записать временный settings.json с настройками стенда."""
+    values = {
+        'db_host': s.db_host,
+        'db_port': s.db_port,
+        'db_name': s.db_name,
+        'app_reader_user': SHARED,
+        'app_reader_password': s.app_reader_password,
+        'staff_key': s.staff_key,
+        'secret_key': s.secret_key,
+    }
+    with open(path, 'w', encoding='utf-8') as target:
+        json.dump(values, target, ensure_ascii=False, indent=2)
+        target.write('\n')
+
+
+def _read_tmp_settings(path: Path) -> dict:
+    """Прочитать временный settings.json как словарь (без проверки секретов)."""
+    with open(path, encoding='utf-8') as source:
+        return json.load(source)
+
+
 def run(ctx: dict) -> None:
     """Прогон проверок шифрования и инструментов администратора."""
     s = ctx['settings']
@@ -97,8 +131,10 @@ def run(ctx: dict) -> None:
         _check_set_blocked(root, s, ctx)
         _check_set_reader_password(root, s)
         _check_ensure_app_reader(root, s, ctx)
+        _check_setup_ensure(root, s, ctx)
         _check_repair_roles(root, s)
         _check_cli_db_error()
+        _check_repair_creates_account(root, s, ctx)
     finally:
         root.close()
 
@@ -140,7 +176,7 @@ def _run_py(code: str, env_values: dict[str, str]) -> subprocess.CompletedProces
 
 
 def _check_account_host(root) -> None:
-    """Хост учётных записей: ACCOUNT_HOST '%', шаблоны DDL и mysql.user."""
+    """2. Хост учётных записей: ACCOUNT_HOST '%', шаблоны DDL и mysql.user."""
     templates = [getattr(staff, name) for name in DDL_TEMPLATES]
     host_part = f"@'{staff.ACCOUNT_HOST}'"
     dblib.check("account host: ACCOUNT_HOST '%' во всех семи шаблонах DDL",
@@ -162,7 +198,7 @@ def _check_account_host(root) -> None:
 
 
 def _check_env_addresses() -> None:
-    """Адреса из переменных окружения: _root.HOST/PORT и webapp.run BIND_*."""
+    """3. Адреса из переменных окружения: _root.HOST/PORT и webapp.run BIND_*."""
     cases = (
         ('env: _root.HOST/PORT из LIBAPP_MYSQL_HOST/LIBAPP_MYSQL_PORT',
          'from webapp.tools import _root; print(_root.HOST, _root.PORT)',
@@ -190,7 +226,7 @@ def _check_env_addresses() -> None:
 
 
 def _check_add_staff(root, s) -> None:
-    """2. add_staff: строка, хэш, расшифрованный пароль MySQL, активная роль."""
+    """4. add_staff: строка, хэш, расшифрованный пароль MySQL, активная роль."""
     login = 't_newlib'
     app_password = secrets.token_urlsafe(12)
     new_id = staff.add_staff(root, s, login, 'librarian', 3, app_password)
@@ -214,7 +250,7 @@ def _check_add_staff(root, s) -> None:
 
 
 def _check_add_staff_rejections(root, s) -> None:
-    """3. add_staff: неверная роль, библиотека, повторный логин — ValueError."""
+    """5. add_staff: неверная роль, библиотека, повторный логин — ValueError."""
     cases = (
         ('add_staff: librarian без библиотеки — ValueError', 't_probe_a', 'librarian', None),
         ('add_staff: неизвестная роль — ValueError', 't_probe_b', 'boss', 2),
@@ -244,7 +280,7 @@ def _check_add_staff_rejections(root, s) -> None:
 
 
 def _check_set_password(root, s) -> None:
-    """4. set_password: хэш обновлён, старый пароль MySQL не подходит."""
+    """6. set_password: хэш обновлён, старый пароль MySQL не подходит."""
     login = 't_setpwd'
     old_app = secrets.token_urlsafe(12)
     new_app = secrets.token_urlsafe(12)
@@ -267,7 +303,7 @@ def _check_set_password(root, s) -> None:
 
 
 def _check_set_role(root, s) -> None:
-    """5. set_role: строка изменена, новая роль выдана, старая отозвана."""
+    """7. set_role: строка изменена, новая роль выдана, старая отозвана."""
     login = 't_setrole'
     app_password = secrets.token_urlsafe(12)
     row_id = staff.add_staff(root, s, login, 'librarian', 2, app_password)
@@ -297,7 +333,7 @@ def _check_set_role(root, s) -> None:
 
 
 def _check_set_blocked(root, s, ctx: dict) -> None:
-    """6. set_blocked: флаг в строке и блокировка учётной записи MySQL."""
+    """8. set_blocked: флаг в строке и блокировка учётной записи MySQL."""
     account = 'staff_101'
     password = ctx['staff_passwords'][101]
     staff.set_blocked(root, s, 't_librarian2', True)
@@ -316,7 +352,7 @@ def _check_set_blocked(root, s, ctx: dict) -> None:
 
 
 def _check_set_reader_password(root, s) -> None:
-    """7. set_reader_password: обновляется только хэш читателя."""
+    """9. set_reader_password: обновляется только хэш читателя."""
     new_password = secrets.token_urlsafe(12)
     staff.set_reader_password(root, s, 't_reader1', new_password)
     row = _row(root, 't_reader1')
@@ -336,7 +372,7 @@ def _check_set_reader_password(root, s) -> None:
 
 
 def _check_ensure_app_reader(root, s, ctx: dict) -> None:
-    """8. ensure_app_reader: новый пароль, повторный вызов, стенд восстановлен."""
+    """10. ensure_app_reader: новый пароль, повторный вызов, стенд восстановлен."""
     first = staff.ensure_app_reader(root, s)
     second = staff.ensure_app_reader(root, s)
     dblib.check('ensure_app_reader: повторный вызов проходит без ошибки',
@@ -353,8 +389,101 @@ def _check_ensure_app_reader(root, s, ctx: dict) -> None:
     ctx['settings'] = replace(s, app_reader_password=restored)
 
 
+def _check_setup_ensure(root, s, ctx: dict) -> None:
+    """11. setup.ensure: «всё на месте», «файл есть — общей записи нет», «файла нет»."""
+    current = ctx['settings']
+    with tempfile.TemporaryDirectory() as tmp:
+        settings_path = Path(tmp) / 'settings.json'
+        _write_tmp_settings(settings_path, current)
+        with mock.patch.object(settings_mod, 'SETTINGS_FILE', settings_path), \
+                mock.patch.object(setup, 'SETTINGS_FILE', settings_path), \
+                mock.patch.dict(os.environ, {'LIBAPP_APP_READER_USER': SHARED}):
+            # 1. «Всё на месте»: init не вызывается, роль общей записи
+            #    восстанавливается, пароль стенда не перевыпускается.
+            dblib.query(f"REVOKE {ROLE_READER} FROM '{SHARED}'"
+                        f"@'{dblib.ACCOUNT_HOST}'")
+            flag = {'init_called': False}
+
+            def _stub_init(root_conn):
+                """Заглушка init: помечает вызов (ensure звать её не должен)."""
+                flag['init_called'] = True
+                return current
+
+            with mock.patch.object(setup, 'init', _stub_init):
+                report = setup.ensure(root)
+            dblib.check('ensure: всё на месте — init не вызван',
+                        not flag['init_called'], 'init вызван')
+            dblib.check("ensure: всё на месте — отчёт «Настройки на месте; …»",
+                        report.startswith('Настройки на месте')
+                        and 'обработано учётных записей: ' in report,
+                        repr(report))
+            grants = dblib.query(
+                f"SHOW GRANTS FOR '{SHARED}'@'{dblib.ACCOUNT_HOST}'")
+            dblib.check('ensure: всё на месте — r_reader общей записи восстановлена',
+                        any(ROLE_READER in line[0] for line in grants),
+                        repr(grants))
+            conn = db.shared_connection(current)
+            role_row = db.fetch_one(conn, SQL_CURRENT_ROLE)
+            conn.close()
+            dblib.check('ensure: всё на месте — действующий пароль стенда работает',
+                        role_row is not None and ROLE_READER in role_row['role'],
+                        repr(role_row))
+            # 2. «Файл есть, общей записи нет»: init создаёт запись и
+            #    перевыпускает пароль; ключи настроек сохраняются.
+            dblib.drop_test_account(SHARED)
+            report = setup.ensure(root)
+            dblib.check("ensure: общей записи нет — отчёт «Настройки созданы; …»",
+                        report.startswith('Настройки созданы'), repr(report))
+            count = _root.root_rows(root, staff.SQL_ACCOUNT_EXISTS,
+                                    (SHARED, staff.ACCOUNT_HOST))[0]['n']
+            cfg = _read_tmp_settings(settings_path)
+            dblib.check('ensure: общая запись стенда создана с хостом %',
+                        count == 1, f'n={count}')
+            dblib.check('ensure: пароль общей записи перевыпущен и записан',
+                        bool(cfg['app_reader_password'])
+                        and cfg['app_reader_password'] != current.app_reader_password,
+                        'пароль пуст или не изменился')
+            dblib.check('ensure: ключи настроек не перевыпускаются',
+                        cfg['staff_key'] == current.staff_key
+                        and cfg['secret_key'] == current.secret_key,
+                        'ключи изменились')
+            conn = db.shared_connection(Settings(**cfg))
+            role_row = db.fetch_one(conn, SQL_CURRENT_ROLE)
+            conn.close()
+            dblib.check('ensure: новая общая запись подключается, r_reader активна',
+                        role_row is not None and ROLE_READER in role_row['role'],
+                        repr(role_row))
+            # 3. «Файла нет»: init создаёт файл с ключами; repair выдаёт роли.
+            settings_path.unlink()
+            report = setup.ensure(root)
+            cfg = _read_tmp_settings(settings_path)
+            dblib.check("ensure: файла нет — файл создан, отчёт «Настройки созданы; …»",
+                        report.startswith('Настройки созданы')
+                        and bool(cfg.get('staff_key'))
+                        and bool(cfg.get('secret_key'))
+                        and bool(cfg.get('app_reader_password'))
+                        and cfg.get('app_reader_user') == SHARED,
+                        'файл или поля не созданы')
+            conn = db.shared_connection(Settings(**cfg))
+            role_row = db.fetch_one(conn, SQL_CURRENT_ROLE)
+            conn.close()
+            dblib.check('ensure: файла нет — общее подключение работает, r_reader активна',
+                        role_row is not None and ROLE_READER in role_row['role'],
+                        repr(role_row))
+            grants = dblib.query(
+                f"SHOW GRANTS FOR 'staff_101'@'{dblib.ACCOUNT_HOST}'")
+            dblib.check('ensure: файла нет — r_librarian выдана staff_101',
+                        any(ROLE_LIBRARIAN in line[0] for line in grants),
+                        repr(grants))
+    # 4. Восстановление стенда: проверки 2–3 перевыпускали пароль
+    #    общей записи — вернуть пароль стенда.
+    dblib.drop_test_account(SHARED)
+    restored = dblib.create_test_account(SHARED, ROLE_READER)
+    ctx['settings'] = replace(s, app_reader_password=restored)
+
+
 def _check_cli_db_error() -> None:
-    """10. CLI staff.py: ошибка MySQL печатается сообщением, не трассировкой.
+    """13. CLI staff.py: ошибка MySQL печатается сообщением, не трассировкой.
 
     Подключение root подменяется на поднимающего ошибку соединения
     mysql.connector.DatabaseError (как при остановленном сервере);
@@ -381,7 +510,7 @@ def _check_cli_db_error() -> None:
 
 
 def _check_repair_roles(root, s) -> None:
-    """9. repair_roles: роли сотрудников и общей учётной записи."""
+    """12. repair_roles: роли сотрудников и общей учётной записи."""
     # root отзывает роль читателя у общей учётной записи стенда
     # (пароль не трогается); repair должен вернуть грант на место.
     dblib.query(f"REVOKE {ROLE_READER} FROM '{s.app_reader_user}'"
@@ -410,3 +539,33 @@ def _check_repair_roles(root, s) -> None:
     dblib.check('repair_roles: библиотекарь 101 работает после repair',
                 current is not None and ROLE_LIBRARIAN in current['role'],
                 repr(current))
+
+
+def _check_repair_creates_account(root, s, ctx: dict) -> None:
+    """14. repair_roles создаёт недостающую учётную запись сотрудника."""
+    old_enc = _row(root, 't_librarian2')['mysql_pwd_enc']
+    dblib.drop_test_account('staff_101')
+    dblib.check('repair: после удаления staff_101 account_exists — False',
+                not staff.account_exists(root, 'staff_101'), 'True')
+    staff.repair_roles(root, s)
+    dblib.check('repair: недостающая staff_101 создана',
+                staff.account_exists(root, 'staff_101'), 'False')
+    hosts = [row['host'] for row in
+             _root.root_rows(root, SQL_ACCOUNT_HOST, ('staff_101',))]
+    dblib.check("repair: хост созданной staff_101 — ровно ['%']",
+                hosts == ['%'], repr(hosts))
+    new_enc = _row(root, 't_librarian2')['mysql_pwd_enc']
+    dblib.check('repair: mysql_pwd_enc сотрудника 101 обновлён',
+                bool(new_enc) and new_enc != old_enc, 'не изменился')
+    conn = db.staff_connection(s, _row(root, 't_librarian2'))
+    current = db.fetch_one(conn, SQL_CURRENT_ROLE)
+    conn.close()
+    dblib.check('repair: staff_101 с новым паролем работает, r_librarian активна',
+                current is not None and ROLE_LIBRARIAN in current['role'],
+                repr(current))
+    # восстановление стенда: иначе следующий модуль зашифрует старый пароль
+    dblib.drop_test_account('staff_101')
+    new = dblib.create_test_account('staff_101', ROLE_LIBRARIAN)
+    ctx['staff_passwords'][101] = new
+    _root.root_exec(root, staff.SQL_SET_MYSQL_PWD_ENC,
+                    (crypto.encrypt(s.staff_key, new), 101))

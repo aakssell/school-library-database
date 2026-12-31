@@ -1,10 +1,11 @@
 # Автор: Кошелева Екатерина
-"""Первый запуск приложения: init (settings.json и app_reader) и demo."""
+"""Первый запуск и настройка окружения приложения: init, ensure, demo."""
 
 from __future__ import annotations
 
 import getpass
 import json
+import os
 import secrets
 import sys
 from dataclasses import fields
@@ -19,32 +20,43 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from webapp import crypto  # noqa: E402
-from webapp.settings import SETTINGS_FILE, Settings  # noqa: E402
+from webapp.settings import SETTINGS_FILE, Settings, load_settings  # noqa: E402
 from webapp.tools import _root, staff  # noqa: E402
 
 # Восемь строк тестовых данных db/02_seed.sql.
 DEMO_LOGINS = ('librarian2', 'admin', 'librarian1', 'librarian3',
                'reader1', 'reader2', 'reader3', 'reader4')
 
-USAGE = """Первый запуск приложения (задача 3 плана).
+USAGE = """Первый запуск и настройка окружения приложения.
 
 Использование (из корня проекта):
   .venv\\Scripts\\python.exe webapp\\tools\\setup.py init
+  .venv\\Scripts\\python.exe webapp\\tools\\setup.py ensure
   .venv\\Scripts\\python.exe webapp\\tools\\setup.py demo [--one-password]
 
 init — webapp/instance/settings.json (в репозиторий не попадает) и общая
-учётная запись app_reader. demo — init и пароли восьми строк тестовых
-данных (getpass; с --one-password один пароль на всех)."""
+учётная запись app_reader, пароль перевыпускается. ensure — одноразовая
+настройка: создать недостающее (настройки, общую запись, учётные записи
+сотрудников) и выдать роли; при исправном состоянии пароль app_reader
+не перевыпускается. demo — ensure и пароли восьми строк тестовых данных
+(getpass; с --one-password один пароль на всех)."""
 
 
 def init(root: MySQLConnection) -> Settings:
     """Создать webapp/instance/settings.json (ключи — если их нет),
-    обновить пароль app_reader; вернуть настройки."""
+    обновить пароль app_reader; вернуть настройки. app_reader_user можно
+    задать переменной окружения LIBAPP_APP_READER_USER (нужно стенду
+    тестов); остальные поля — из файла и умолчаний, чтобы файл остался
+    нейтральным для хоста (в контейнере адрес базы задаёт окружение)."""
     stored = _stored()
     values = {f.name: f.default for f in fields(Settings)}
-    for name in ('db_host', 'db_port', 'db_name', 'app_reader_user'):
+    for name in ('db_host', 'db_port', 'db_name'):
         if name in stored:
             values[name] = stored[name]
+    # app_reader_user: окружение (стенд тестов), иначе файл, иначе умолчание
+    values['app_reader_user'] = (os.environ.get('LIBAPP_APP_READER_USER')
+                                 or stored.get('app_reader_user')
+                                 or values['app_reader_user'])
     # ключи не перевыпускаются: существующий staff_key шифрует mysql_pwd_enc
     values['staff_key'] = stored.get('staff_key') or crypto.generate_key()
     values['secret_key'] = stored.get('secret_key') or secrets.token_urlsafe(32)
@@ -57,9 +69,33 @@ def init(root: MySQLConnection) -> Settings:
     return Settings(**values)
 
 
+def ensure(root: MySQLConnection) -> str:
+    """Настроить окружение: при необходимости init (файла нет, секреты
+    неполны или общей записи нет), затем repair_roles; вернуть отчёт
+    без секретов — «Настройки созданы; обработано учётных записей: N»
+    или «Настройки на месте; обработано учётных записей: N»."""
+    needs = not SETTINGS_FILE.is_file()
+    if not needs:
+        try:
+            s = load_settings()
+        except RuntimeError:
+            # файл есть, но секреты неполны — как при прерванном init
+            needs = True
+        else:
+            needs = not staff.account_exists(root, s.app_reader_user)
+    if needs:
+        s = init(root)
+        report = 'Настройки созданы'
+    else:
+        report = 'Настройки на месте'
+    handled = staff.repair_roles(root, s)
+    return f'{report}; обработано учётных записей: {handled}'
+
+
 def demo(root: MySQLConnection, one_password: bool = False) -> None:
-    """init, затем пароль приложения для восьми строк тестовых данных."""
-    s = init(root)
+    """ensure, затем пароль приложения для восьми строк тестовых данных."""
+    ensure(root)
+    s = load_settings()
     common = None
     if one_password:
         common = getpass.getpass('Пароль приложения (один на всех): ')
@@ -74,7 +110,7 @@ def demo(root: MySQLConnection, one_password: bool = False) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Командная строка: init, demo [--one-password]."""
+    """Командная строка: init, ensure, demo [--one-password]."""
     args = sys.argv[1:] if argv is None else list(argv)
     if args == ['init']:
         root = _root.root_connection()
@@ -83,6 +119,13 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             root.close()
         print(f'Настройки записаны: {SETTINGS_FILE}')
+        return 0
+    if args == ['ensure']:
+        root = _root.root_connection()
+        try:
+            print(ensure(root))
+        finally:
+            root.close()
         return 0
     if args[:1] == ['demo']:
         extra = [arg for arg in args[1:] if arg != '--one-password']

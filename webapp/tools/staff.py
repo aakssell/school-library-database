@@ -37,7 +37,7 @@ SQL_SET_READER_PASSWORD = "UPDATE app_user SET password_hash = %s WHERE id = %s"
 SQL_SET_MYSQL_PWD_ENC = "UPDATE app_user SET mysql_pwd_enc = %s WHERE id = %s"
 SQL_SET_ROLE = "UPDATE app_user SET role = %s, library_id = %s, mysql_pwd_enc = %s WHERE id = %s"
 SQL_SET_BLOCKED = "UPDATE app_user SET is_blocked = %s WHERE id = %s"
-SQL_STAFF_ROWS = """SELECT id, role FROM app_user
+SQL_STAFF_ROWS = """SELECT id, login, role FROM app_user
     WHERE role IN ('librarian','main_admin') ORDER BY id"""
 SQL_LIST_ROWS = """SELECT id, login, role, library_id, reader_id, is_blocked
     FROM app_user ORDER BY id"""
@@ -204,21 +204,26 @@ def ensure_app_reader(root: MySQLConnection, s: Settings) -> str:
 
 
 def repair_roles(root: MySQLConnection, s: Settings) -> int:
-    """Заново выдать роли существующим учётным записям сотрудников
-    и общей учётной записи приложения (после пересборки базы роли
-    отзываются у всех); возвращает число учётных записей. Отсутствующую
-    общую запись создаёт setup.py init, а не repair."""
-    granted = 0
+    """Обработать каждую учётную запись: строке сотрудника — выдать роль,
+    недостающую запись создать через ensure_staff_account (данные строк
+    app_user есть всегда — сид); общей записи приложения — выдать роль,
+    если она существует. После пересборки базы роли отзываются у всех.
+    Возвращает число обработанных записей — «Учётных записей
+    обработано: N». Общую запись создаёт setup.py, а не repair: её
+    пароль должен попасть в settings.json."""
+    handled = 0
     for row in _root.root_rows(root, SQL_STAFF_ROWS):
         account = _account_name(row['id'])
         if account_exists(root, account):
             _grant(root, account, MYSQL_ROLE_BY_ROLE[row['role']])
-            granted += 1
+        else:
+            ensure_staff_account(root, s, row)
+        handled += 1
     if account_exists(root, s.app_reader_user):
         # Повторная выдача роли идемпотентна: ошибки не будет.
         _grant(root, s.app_reader_user, MYSQL_ROLE_BY_ROLE['reader'])
-        granted += 1
-    return granted
+        handled += 1
+    return handled
 
 
 def get_user(root: MySQLConnection, login: str) -> dict:
@@ -277,12 +282,12 @@ def _dispatch(root: MySQLConnection, command: str, rest: list[str]) -> None:
         set_blocked(root, s, rest[0], False)
         print(f'Разблокирован: {rest[0]}')
     elif command == 'repair':
-        granted = repair_roles(root, s)
+        handled = repair_roles(root, s)
         if not account_exists(root, s.app_reader_user):
             # Саму запись создаёт setup.py init, repair — только роли.
             print(f'Общая учётная запись {s.app_reader_user} не найдена: '
                   'выполните webapp\\tools\\setup.py init')
-        print(f'Роли выданы учётным записям: {granted}')
+        print(f'Учётных записей обработано: {handled}')
 
 
 def _print_list(root: MySQLConnection) -> None:
